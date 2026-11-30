@@ -7,6 +7,7 @@ flows:
       or good morning.
     steps:
       - action: utter_greet
+      - action: utter_ask_help
 
   show_menu:
     description: >
