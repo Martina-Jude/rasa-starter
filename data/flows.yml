@@ -1,37 +1,34 @@
-
 flows:
   greet_user:
-    description: >
+    description: >-
       Greet the user and introduce MyPiggybank.
-      Start when the user says hello, hi, hey,
-      or good morning.
+      Start when the user says hello, hi, hey, or good morning.
     steps:
       - action: utter_greet
       - action: utter_ask_help
 
   show_menu:
-    description: >
-      Show the user the available MyPiggybank
-      features when they ask for the menu,
-      options, or what the chatbot can do.
+    description: >-
+      Show the user the available MyPiggybank features when they ask
+      for the menu, options, or what the chatbot can do.
     steps:
       - action: utter_show_menu
       - action: utter_ask_help
 
   create_budget:
-    description: >
-      Help the user create a new monthly budget. Start when they
-      ask to make or set up a budget or plan their monthly spending.
-      Flow for handling requests related to creating, setting up, planning,
-      or organizing a monthly budget. This includes users who want to create a budget,
-      manage their money, organize their finances, plan their monthly spending,
-      keep track of their expenses, decide how much money they can spend, or allocate their income
-      across different expenses and savings. Also covers requests about getting better control
-      over their finances, managing their monthly income, or figuring out where their money goes.
+    description: >-
+      Help the user create a new monthly budget. Start when they ask
+      to make or set up a budget, plan their monthly spending, manage
+      their money, keep track of expenses, or allocate their income
+      across expenses and savings. For an explicit request to change
+      income, rent, insurance, or groceries, use edit_budget_amount.
 
     steps:
+      - set_slots:
+          - budget_stage: collecting
+
       - collect: monthly_income
-        description: >
+        description: >-
           Extract the user's total monthly income in euros.
           If the user lists separate income sources, add all of
           their monthly amounts together. When the user is answering
@@ -52,10 +49,11 @@ flows:
         rejections:
           - if: 'not (slots.monthly_income matches "^[0-9]+([.][0-9]{1,2})?$")'
             utter: utter_incorrect_amount
+
       - action: utter_budget_income_received
 
       - collect: rent
-        description: >
+        description: >-
           Extract the amount the user personally pays in rent each month,
           in euros. Store it as a decimal string, such as "550" or
           "550.50". If the user clearly says they pay no rent, store "0".
@@ -66,60 +64,93 @@ flows:
         rejections:
           - if: 'not (slots.rent matches "^[0-9]+([.][0-9]{1,2})?$")'
             utter: utter_incorrect_amount
+
       - action: utter_budget_rent_received
 
       - collect: insurance
-        description: >
+        description: >-
           Extract the amount the user personally pays for insurance each
           month in euros. Store it as a decimal string, such as "130"
           or "130.50". If the user clearly says they pay nothing for
-          insurance, store "0".
-          If they give a yearly amount or the monthly amount is unclear,
-          ask for a monthly amount by leaving the slot empty.
+          insurance, store "0". If they give a yearly amount or the
+          monthly amount is unclear, leave the slot empty so the
+          assistant can ask for a monthly amount.
         rejections:
           - if: 'not (slots.insurance matches "^[0-9]+([.][0-9]{1,2})?$")'
             utter: utter_incorrect_amount
+
       - action: utter_budget_insurance_received
 
       - collect: groceries
-        description: >
+        description: >-
           Extract the amount the user personally spends on groceries
           each month in euros. Accept a single estimate and store it
           as a decimal string, such as "250" or "250.50". If the user
-          says they spend nothing on groceries, store "0". Leave the slot empty if
-          the amount is unclear or explicitly for a different period.
+          says they spend nothing on groceries, store "0". Leave the
+          slot empty if the amount is unclear or explicitly for a
+          different period.
         rejections:
           - if: 'not (slots.groceries matches "^[0-9]+([.][0-9]{1,2})?$")'
             utter: utter_incorrect_amount
+
       - action: utter_budget_groceries_received
+      - link: review_budget
+
+    persisted_slots:
+      - monthly_income
+      - rent
+      - insurance
+      - groceries
+
+  review_budget:
+    description: >-
+      Show the monthly budget summary and review the split.
+      Requests to change monthly income, rent, insurance, or groceries
+      go to edit_budget_amount. A request to change savings, social
+      activities, or unexpected expenses belongs to this review.
+    if: False
+
+    steps:
+      - id: restart_budget_review
+        set_slots:
+          - budget_stage: reviewing
+          - budget_edit_outcome: null
+          - wants_budget_suggestion: null
+          - budget_adjustment_request: null
+          - budget_confirmed: null
+
       - action: action_calculate_budget
       - action: validate_all_expenses
+        next:
+          - if: slots.remaining_budget > 0
+            then: show_budget_summary
+          - if: slots.remaining_budget is not null
+            then: confirm_budget
+          - else: END
+
+      - id: show_budget_summary
+        action: utter_budget_summary
 
       - collect: wants_budget_suggestion
-        description: >
-          Determine whether the user wants to receive a suggested
-          allocation of their remaining monthly money between social
-          activities, unexpected expenses, and savings.
+        description: >-
+          Determine whether the user wants a suggested allocation of
+          their remaining monthly money between social activities,
+          unexpected expenses, and savings.
 
-          Store the boolean true if the user explicitly or implicitly
-          agrees to receive a suggestion. Examples include "yes",
-          "sure", "please", "that would be helpful", "show me",
-          "why not", and "I don't know how to divide my money".
+          Store true if the user agrees to receive a suggestion.
+          Examples include "yes", "sure", "please", "show me", and
+          "I don't know how to divide my money".
 
-          Store the boolean false if the user clearly declines the
-          suggestion or indicates that they prefer to manage the
-          remaining money themselves. Examples include "no",
-          "no thanks", "not now", "I'll decide myself", and
-          "I don't need a suggestion".
+          Store false if the user declines the suggestion or prefers
+          to manage the remaining money themselves. Examples include
+          "no", "no thanks", "not now", and "I'll decide myself".
 
-          Interpret the response in the context of the assistant's
-          most recent question. Do not interpret a previous agreement
-          about income or expenses as agreement to receive a suggestion.
-
-          If the user gives an ambiguous or contradictory response,
-          such as "maybe", "I'm not sure", or "it depends", leave the
-          slot empty so the assistant can ask for clarification.
+          Interpret the answer in the context of the most recent
+          question. Leave the slot empty if the reply is ambiguous
+          or asks to change income, rent, insurance, or groceries.
         next:
+          - if: slots.budget_edit_outcome is "restart"
+            then: restart_budget_review
           - if: slots.wants_budget_suggestion
             then: suggest_budget
           - else: confirm_budget
@@ -131,29 +162,44 @@ flows:
         next: adjust_budget
 
       - id: adjust_budget
-        collect: budget_adjustment_request
-        ask_before_filling: true
-        description: >
-          Interpret the user's requested change to the current split.
-          Use "keep" if they want to keep it or clearly decline a change.
-          Use "suggest" if they ask for ideas or say yes without saying
-          what to change.
+        set_slots:
+          - budget_adjustment_request: null
 
-          Otherwise, record each requested change as category=value.
-          Separate multiple changes with a pipe. Use only
-          social_activities, unexpected_expenses, and savings as categories.
-          Use "more" or an exact euro amount written as a decimal string
+      - collect: budget_adjustment_request
+        description: >-
+          Interpret the user's requested change to the current split.
+          Use "keep" if they want to keep it. Use "suggest" if they ask
+          for ideas or say yes without specifying a change.
+
+          Otherwise, record each change as category=value, separated by
+          a pipe. Use only social_activities, unexpected_expenses, and
+          savings as categories. Each value may be an exact euro amount,
+          "more", or "flexible". Write exact amounts as decimal strings
           without a currency symbol or thousands separators.
 
-          "Even more for savings" becomes "savings=more".
+          Use "flexible" when the user asks to forget, unlock, or stop
+          keeping a category at its previous exact amount. This allows
+          the amount to change. Use 0 only if the user explicitly wants
+          to allocate zero euros.
+
+          "70 euros for savings" becomes "savings=70".
           "More for going out and savings" becomes
           "social_activities=more|savings=more".
-          "200 for social and 300 for savings" becomes
-          "social_activities=200|savings=300".
-          "200 for social and more for savings" becomes
-          "social_activities=200|savings=more".
-          If the request is ambiguous, return "invalid".
+          "Forget the fixed amount for savings" becomes "savings=flexible".
+          "Forget the amounts for savings and unexpected expenses,
+          just make the social activities amount bigger" becomes
+          "savings=flexible|unexpected_expenses=flexible|social_activities=more".
+          "Forget all the fixed split amounts" becomes
+          "social_activities=flexible|unexpected_expenses=flexible|savings=flexible".
+          If the user also gives a new amount or asks for more in a
+          category, use that instruction for that category once.
+
+          Leave the slot empty if the user asks to change income, rent,
+          insurance, or groceries. If a split request is ambiguous,
+          return "invalid".
         next:
+          - if: slots.budget_edit_outcome is "restart"
+            then: restart_budget_review
           - if: slots.budget_adjustment_request is "keep"
             then: confirm_budget
           - else: apply_budget_adjustment
@@ -163,24 +209,29 @@ flows:
         next: adjust_budget
 
       - id: confirm_budget
-        collect: budget_confirmed
-        ask_before_filling: true
-        description: >
-          Determine whether the user is satisfied with their
-          monthly budget and wants to confirm it.
+        set_slots:
+          - budget_confirmed: null
 
-          Store true if the user confirms that everything looks
-          correct. Store false if the user is not satisfied or
-          wants to make further adjustments. Leave the slot empty
-          if the response is unclear.
+      - collect: budget_confirmed
+        description: >-
+          Store true if the user confirms that everything looks correct.
+          Store false if the user says the plan needs more work or
+          asks to adjust the split. Leave the slot empty if the
+          response is unclear or asks to change income, rent,
+          insurance, or groceries.
         next:
+          - if: slots.budget_edit_outcome is "restart"
+            then: restart_budget_review
           - if: slots.budget_confirmed
             then: save_budget
           - else: revise_budget
 
       - id: revise_budget
         action: utter_budget_revision
-        next: adjust_budget
+        next:
+          - if: slots.wants_budget_suggestion
+            then: adjust_budget
+          - else: restart_budget_review
 
       - id: save_budget
         action: action_save_budget
@@ -188,37 +239,83 @@ flows:
       - action: utter_budget_saved
       - action: utter_ask_help
 
-    persisted_slots:
-      - monthly_income
-      - rent
-      - insurance
-      - groceries
-
   edit_budget_amount:
     always_include_in_prompt: true
-    description: >
-            description: >
-            Start only when the user's latest message explicitly asks to change
-            or correct a budget amount, such as "change my income again" or
-            "update my rent to 600". If the user names a field without a new
-            amount, ask for the new amount. A reply like "400" to a question
-            in create_budget belongs to the slot currently being collected there.
+    description: >-
+      Start whenever the user explicitly asks to change or correct their
+      monthly income, rent, insurance, or groceries, including while
+      answering a budget question. For example, "Wait, change my rent to
+      600 euros" starts this flow with field rent and amount 600.
+      If the user names a field without a new amount, ask for the amount.
+      A bare number answers the current question.
+      Changes to savings, social activities, or unexpected expenses
+      belong to the budget split.
+
     steps:
       - collect: edit_budget_field
-        description: >
-          Identify the amount the user wants to change: income, rent,
-          insurance, or groceries. If unclear, ask which one.
+        description: >-
+          Identify the amount the user wants to change. Store one of
+          income, rent, insurance, or groceries. If unclear, leave the
+          slot empty so the assistant can ask which one.
+
       - collect: edit_budget_amount
-        description: >
+        description: >-
           Extract the new monthly euro amount for the selected field.
-          Store one decimal string. For income, add separate monthly
+          Store one decimal string without a currency symbol or
+          thousands separators. For income, add separate monthly
           income sources when the user gives a full breakdown.
-          If the user just asks to change a field, wait for the new
-          amount. Return "invalid" for a negative amount.
-          Use this slot only when the user explicitly requests an edit
-          and provides the replacement amount in that same message, or
-          when the assistant has asked for the replacement amount.
+          If the user just asks to change a field, leave the slot empty
+          so the assistant can ask for the new amount. Return "invalid"
+          for a negative amount. Fill this slot when the user gives the
+          replacement amount with the edit request or in response to
+          the assistant asking for it.
         rejections:
           - if: 'not (slots.edit_budget_amount matches "^[0-9]+([.][0-9]{1,2})?$")'
             utter: utter_incorrect_amount
+
       - action: action_apply_budget_edit
+        next:
+          - if: slots.budget_edit_outcome is "start"
+            then:
+              - link: review_budget
+          - else: END
+  view_budget:
+    name: view budget
+    description: >
+      Start when the user wants to see, check, or asks the value of their budget
+      or any part of it: monthly income, rent, insurance, groceries, total
+      expenses, remaining money, or the split between social activities,
+      unexpected expenses and savings. Examples: "show my income",
+      "how much is my rent?", "how much are my savings?", "what do I spend on
+      groceries?". Always output `start flow view_budget` for these messages,
+      together with `set slot budget_view_request` for the requested part,
+      for example `start flow view_budget` and
+      `set slot budget_view_request savings`. Never output only the set slot
+      command. Use this even in the middle of another flow. This is only for
+      viewing, not for changing values.
+    steps:
+      - action: action_check_budget_saved
+        next:
+          - if: slots.budget_exists
+            then: ask_what_to_view
+          - else: clear_view_request
+
+      - id: clear_view_request
+        set_slots:
+          - budget_view_request: null
+        next: END
+
+      - id: ask_what_to_view
+        collect: budget_view_request
+        description: >
+          Only set together with `start flow view_budget`. Comma-separated list
+          of what the user wants to see. Use only these values: income, rent,
+          insurance, groceries, total_expenses, remaining, social_activities,
+          unexpected_expenses, savings, split (all three of social activities,
+          unexpected expenses and savings), all (only when the user asks for the
+          whole or entire budget). Include only what the user actually asked for.
+        next: show_budget
+
+      - id: show_budget
+        action: action_view_budget
+        next: END
