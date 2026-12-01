@@ -278,3 +278,43 @@ flows:
             then:
               - link: review_budget
           - else: END
+  view_budget:
+    name: view budget
+    description: >
+      Start when the user wants to see, check, or asks the value of their budget
+      or any part of it: monthly income, rent, insurance, groceries, total
+      expenses, remaining money, or the split between social activities,
+      unexpected expenses and savings. Examples: "show my income",
+      "how much is my rent?", "how much are my savings?", "what do I spend on
+      groceries?". Always output `start flow view_budget` for these messages,
+      together with `set slot budget_view_request` for the requested part,
+      for example `start flow view_budget` and
+      `set slot budget_view_request savings`. Never output only the set slot
+      command. Use this even in the middle of another flow. This is only for
+      viewing, not for changing values.
+    steps:
+      - action: action_check_budget_saved
+        next:
+          - if: slots.budget_exists
+            then: ask_what_to_view
+          - else: clear_view_request
+
+      - id: clear_view_request
+        set_slots:
+          - budget_view_request: null
+        next: END
+
+      - id: ask_what_to_view
+        collect: budget_view_request
+        description: >
+          Only set together with `start flow view_budget`. Comma-separated list
+          of what the user wants to see. Use only these values: income, rent,
+          insurance, groceries, total_expenses, remaining, social_activities,
+          unexpected_expenses, savings, split (all three of social activities,
+          unexpected expenses and savings), all (only when the user asks for the
+          whole or entire budget). Include only what the user actually asked for.
+        next: show_budget
+
+      - id: show_budget
+        action: action_view_budget
+        next: END
