@@ -222,6 +222,9 @@ responses:
         You can say “more for savings”, give exact amounts,
         or ask me to suggest a change.
 
+  utter_free_chitchat_response:
+    - text: >
+        I can't help you with that, but I can help you with the financial side. Tell me what you need !
 
 actions:
   - action_calculate_budget
