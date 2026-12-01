@@ -137,9 +137,11 @@ body {
     gap: 12px;
 }
 
-.chat-title i {
-    font-size: 20px;
-    color: var(--primary-color);
+.chat-logo {
+    width: 36px;
+    height: 36px;
+    object-fit: contain;
+    flex-shrink: 0;
 }
 
 .chat-title h2 {
@@ -175,6 +177,9 @@ body {
     flex-direction: column;
     padding: 20px;
     overflow: hidden;
+    background-image: url("/assets/background.png");
+    background-position: center;
+    background-size: cover;
 }
 
 .chat-messages {
@@ -706,4 +711,14 @@ body {
 .user-message .message-text code,
 .user-message .message-text pre {
     background-color: rgba(255, 255, 255, 0.2);
+}
+
+.message-avatar:has(.fa-robot) {
+    background: white url("/assets/logo.jpg") center / cover no-repeat;
+    background-position: calc(50% + 3px) center;
+    flex-shrink: 0;
+}
+
+.message-avatar .fa-robot {
+    display: none;
 }
