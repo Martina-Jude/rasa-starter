@@ -94,7 +94,6 @@ flows:
       - action: utter_budget_groceries_received
       - action: action_calculate_budget
       - action: validate_all_expenses
-      - action: utter_budget_summary
 
       - collect: wants_budget_suggestion
         description: >

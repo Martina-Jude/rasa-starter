@@ -171,11 +171,12 @@ responses:
         your remaining money?
 
   utter_budget_suggestion:
-    - text: >
-        Sure! With €{remaining_budget} left, one option would be
-        to set aside €{social_activities} for social activities,
-        €{unexpected_expenses} for unexpected expenses,
-        and €{savings} for savings.
+    - text: |
+        Sure! Here's how I would suggest dividing your remaining money:
+
+        - Social activities: €{social_activities}
+        - Unexpected expenses: €{unexpected_expenses}
+        - Savings: €{savings}
 
   utter_ask_wants_budget_adjustment:
     - text: >
