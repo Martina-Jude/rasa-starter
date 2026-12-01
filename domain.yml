@@ -92,6 +92,37 @@ slots:
     mappings:
       - type: from_llm
 
+  budget_stage:
+    type: categorical
+    values:
+      - collecting
+      - reviewing
+    mappings:
+      - type: custom
+
+  budget_edit_outcome:
+    type: categorical
+    values:
+      - restart
+      - start
+    mappings:
+      - type: custom
+
+  fixed_social_activities:
+    type: float
+    mappings:
+      - type: custom
+
+  fixed_unexpected_expenses:
+    type: float
+    mappings:
+      - type: custom
+
+  fixed_savings:
+    type: float
+    mappings:
+      - type: custom
+
 
 
 responses:
@@ -135,19 +166,19 @@ responses:
     - text: "How much do you spend on things like rent, insurance, groceries, and other necessities? Let's start with rent."
 
   utter_budget_rent_received:
-    - text: "Got it. Your monthly rent is €{rent}."
+    - text: "Okay! Your monthly rent is €{rent}."
 
   utter_ask_insurance:
     - text: "How much do you spend on insurance each month?"
 
   utter_budget_insurance_received:
-    - text: "Got it. Your monthly insurance costs €{insurance}."
+    - text: "Understood. Your monthly insurance costs €{insurance}."
   
   utter_ask_groceries:
     - text: "Approximately how much do you spend on groceries each month?"
 
   utter_budget_groceries_received:
-    - text: "Got it. You spend about €{groceries} on groceries each month."
+    - text: "So you spend about €{groceries} on groceries each month."
 
   utter_ask_edit_budget_field:
     - text: "Which would you like to change: income, rent, insurance, or groceries?"

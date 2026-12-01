@@ -57,23 +57,32 @@ def split_events(split):
     return [SlotSet(category, split[category] / 100) for category in CATEGORIES]
 
 
-def adjust_allocations(total, current, request):
-    fixed = {}
+def adjust_allocations(total, current, request, previous_fixed):
+
+    fixed = previous_fixed.copy()
     increase = []
+    seen = set()
 
     for item in request.split("|"):
         category, _, value = item.partition("=")
         category, value = category.strip(), value.strip()
 
-        if category not in CATEGORIES or category in fixed or category in increase:
+        if category not in CATEGORIES or category in seen:
             raise ValueError("Please name each category you want to change once.")
 
+        seen.add(category)
+
         if value == "more":
+            fixed.pop(category, None)
             increase.append(category)
+        elif value == "flexible":
+            fixed.pop(category, None)
         elif valid_amount(value):
             fixed[category] = to_cents(value)
         else:
-            raise ValueError("Give an amount in euros or ask for more in a category.")
+            raise ValueError(
+                "Give an exact amount, ask for more, or say which amount can change."
+            )
 
     flexible = [
         category for category in CATEGORIES
@@ -82,7 +91,15 @@ def adjust_allocations(total, current, request):
     available = total - sum(fixed.values()) - sum(current[key] for key in increase)
 
     if available < len(increase):
-        raise ValueError("There isn't enough money left for those changes. Try a smaller amount.")
+        if fixed:
+            raise ValueError(
+                "There isn't enough room for that change with the current exact "
+                "amounts. You can tell me which amount I can change, for example "
+                "'forget the fixed amount for savings and put more toward social activities.'"
+            )
+        raise ValueError(
+            "There isn't enough money left for those changes. Try a smaller amount."
+        )
 
     updated = fixed.copy()
 
@@ -103,7 +120,7 @@ def adjust_allocations(total, current, request):
     elif available:
         raise ValueError(f"The three amounts need to add up to {euros(total)}.")
 
-    return updated
+    return updated, fixed
 
 
 class ActionCalculateBudget(Action):
@@ -123,22 +140,22 @@ class ActionCalculateBudget(Action):
 
         expenses, remaining = totals
 
-        if remaining > 0:
-            result = f"That leaves {euros(remaining)} for the rest of the month."
-        elif remaining == 0:
-            result = "These expenses use all of your monthly income."
-        else:
-            result = f"That's {euros(-remaining)} more than your monthly income."
-
-        dispatcher.utter_message(
-            text=f"Your rent, insurance, and groceries add up to {euros(expenses)}. {result}"
-        )
+        if remaining <= 0:
+            result = (
+                "These expenses use all of your monthly income."
+                if remaining == 0
+                else f"That's {euros(-remaining)} more than your monthly income."
+            )
+            dispatcher.utter_message(
+                text=f"Your monthly expenses are {euros(expenses)}. {result}"
+            )
 
         return [
             SlotSet("total_expenses", expenses / 100),
             SlotSet("remaining_budget", remaining / 100),
             SlotSet("budget_saved", False),
             *[SlotSet(category, None) for category in CATEGORIES],
+            *[SlotSet(f"fixed_{category}", None) for category in CATEGORIES],
         ]
 
 
@@ -153,33 +170,31 @@ class ActionApplyBudgetEdit(Action):
 
         if slot_name not in BUDGET_FIELDS or not valid_amount(amount):
             dispatcher.utter_message(response="utter_incorrect_amount")
-            return []
+            return [SlotSet("budget_edit_outcome", None)]
 
-        amounts = get_budget_amounts(tracker)
-        amounts[slot_name] = amount
+        dispatcher.utter_message(
+            text=f"OK, I changed your monthly {field} to {euros(to_cents(amount))}."
+        )
 
-        message = f"I updated your monthly {field} to {euros(to_cents(amount))}."
-        events = [
-            SlotSet(slot_name, amount),
-            SlotSet("edit_budget_field", None),
-            SlotSet("edit_budget_amount", None),
-        ]
+        events = [SlotSet(slot_name, amount)]
+        stage = tracker.get_slot("budget_stage")
 
-        totals = budget_totals(amounts)
-        if totals is not None:
-            expenses, remaining = totals
-            events.extend([
-                SlotSet("total_expenses", expenses / 100),
-                SlotSet("remaining_budget", remaining / 100),
-            ])
+        if stage == "reviewing":
+            # Release the paused question so its first branch restarts the review.
+            return events + [
+                SlotSet("budget_edit_outcome", "restart"),
+                SlotSet("wants_budget_suggestion", False),
+                SlotSet("budget_adjustment_request", "keep"),
+                SlotSet("budget_confirmed", False),
+            ]
 
-            if remaining >= 0:
-                message += f" You now have {euros(remaining)} left each month."
-            else:
-                message += f" Your expenses now exceed your income by {euros(-remaining)}."
+        if stage != "collecting":
+            amounts = get_budget_amounts(tracker)
+            amounts[slot_name] = amount
+            if budget_totals(amounts) is not None:
+                return events + [SlotSet("budget_edit_outcome", "start")]
 
-        dispatcher.utter_message(text=message)
-        return events
+        return events + [SlotSet("budget_edit_outcome", None)]
 
 
 class ActionSuggestBudget(Action):
@@ -221,13 +236,32 @@ class ActionAdjustBudget(Action):
         if sum(current.values()) != total:
             current = split_by_weight(total, DEFAULT_WEIGHTS)
 
+        previous_fixed = {}
+        for category in CATEGORIES:
+            amount = tracker.get_slot(f"fixed_{category}")
+            if amount is not None:
+                previous_fixed[category] = to_cents(amount)
+
         preview = request == "suggest"
         if preview:
-            category = min(CATEGORIES, key=current.get)
+            flexible = [
+                category for category in CATEGORIES
+                if category not in previous_fixed
+            ]
+            if len(flexible) < 2:
+                dispatcher.utter_message(
+                    text="To suggest a different split, I need to change one "
+                         "of the exact amounts you set. Which one can change?"
+                )
+                return []
+
+            category = min(flexible, key=current.get)
             request = f"{category}=more"
 
         try:
-            updated = adjust_allocations(total, current, request)
+            updated, fixed = adjust_allocations(
+                total, current, request, previous_fixed
+            )
         except ValueError as error:
             dispatcher.utter_message(text=str(error))
             return []
@@ -245,7 +279,13 @@ class ActionAdjustBudget(Action):
             return []
 
         dispatcher.utter_message(text=f"Here's your updated split: {split}.")
-        return split_events(updated)
+        return split_events(updated) + [
+            SlotSet(
+                f"fixed_{category}",
+                fixed[category] / 100 if category in fixed else None,
+            )
+            for category in CATEGORIES
+        ]
 
 
 class ActionSaveBudget(Action):
