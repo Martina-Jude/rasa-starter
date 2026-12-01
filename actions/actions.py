@@ -10,6 +10,19 @@ CATEGORIES = ("social_activities", "unexpected_expenses", "savings")
 DEFAULT_WEIGHTS = dict(zip(CATEGORIES, (40, 35, 25)))
 AMOUNT_PATTERN = re.compile(r"[0-9]+(?:\.[0-9]{1,2})?")
 
+VIEW_ITEMS = {
+    "income": ("monthly_income", "Monthly income"),
+    "rent": ("rent", "Rent"),
+    "insurance": ("insurance", "Insurance"),
+    "groceries": ("groceries", "Groceries"),
+    "total_expenses": (None, "Total expenses"),
+    "remaining": (None, "Remaining budget"),
+    "social_activities": ("social_activities", "Social activities"),
+    "unexpected_expenses": ("unexpected_expenses", "Unexpected expenses"),
+    "savings": ("savings", "Savings"),}
+VIEW_GROUPS = {
+    "split": list(CATEGORIES),
+    "all": list(VIEW_ITEMS),}
 
 def euros(cents):
     whole, fraction = divmod(abs(cents), 100)
@@ -256,6 +269,83 @@ class ActionSaveBudget(Action):
         # The flow calls this action after the user confirms.
         return [SlotSet("budget_saved", True)]
 
+def parse_view_request(request):
+    keys = []
+    for part in re.split(r"[,|]", str(request or "").lower()):
+        part = part.strip().replace(" ", "_")
+        for key in VIEW_GROUPS.get(part, [part]):
+            if key in VIEW_ITEMS and key not in keys:
+                keys.append(key)
+    return keys
+
+
+def view_value(tracker, key):
+    """Return the value in cents, or None if it isn't known yet."""
+    slot, _ = VIEW_ITEMS[key]
+    if slot is None:  # derived values
+        totals = budget_totals(get_budget_amounts(tracker))
+        if totals is None:
+            return None
+        return totals[0] if key == "total_expenses" else totals[1]
+
+    value = tracker.get_slot(slot)
+    if value is None:
+        return None
+    try:
+        return to_cents(value)
+    except (ArithmeticError, ValueError):
+        return None
+
+
+class ActionViewBudget(Action):
+    def name(self):
+        return "action_view_budget"
+
+    def run(self, dispatcher, tracker, domain):
+        reset = [SlotSet("budget_view_request", None)]
+        if not tracker.get_slot("budget_saved"):
+            dispatcher.utter_message(response="utter_no_budget_to_view")
+            return reset
+        keys = parse_view_request(tracker.get_slot("budget_view_request"))
+
+        if not keys:
+            dispatcher.utter_message(
+                text="I'm not sure which part of your budget you'd like to see. "
+                     "You can ask for income, rent, insurance, groceries, "
+                     "the split, or the whole budget."
+            )
+            return reset
+
+        found = {key: view_value(tracker, key) for key in keys}
+        known = {key: value for key, value in found.items() if value is not None}
+        missing = [VIEW_ITEMS[key][1].lower() for key, value in found.items() if value is None]
+
+        if not known:
+            text = "I don't have that saved yet. Create your budget first, then ask me again."
+        elif len(known) == 1:
+            key, value = next(iter(known.items()))
+            text = f"Your {VIEW_ITEMS[key][1].lower()} is {euros(value)}."
+        else:
+            lines = [f"- {VIEW_ITEMS[key][1]}: {euros(value)}" for key, value in known.items()]
+            text = "Here's your budget:\n" + "\n".join(lines)
+
+        if known and missing:
+            text += f"\n\nI don't have anything saved yet for: {', '.join(missing)}."
+
+        dispatcher.utter_message(text=text)
+        return reset
+
+class ActionCheckBudgetSaved(Action):
+    def name(self):
+        return "action_check_budget_saved"
+
+    def run(self, dispatcher, tracker, domain):
+        saved = bool(tracker.get_slot("budget_saved"))
+        if not saved:
+            dispatcher.utter_message(
+                text="You can only view your budget once you've created and saved one."
+            )
+        return [SlotSet("budget_exists", saved)]
 
 class ValidateAmountBase:
     expense = None

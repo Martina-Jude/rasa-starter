@@ -91,6 +91,14 @@ slots:
     type: text
     mappings:
       - type: from_llm
+  budget_view_request:
+    type: text
+    mappings:
+      - type: from_llm
+  budget_exists:
+    type: bool
+    mappings:
+      - type: custom
 
 
 
@@ -237,7 +245,14 @@ responses:
         Your insurance cost is more than your income (€{monthly_income}). Please provide a correct information.        
   utter_all_expenses_more_than_income:
     - text: >
-        Your total expenses €{total_expenses} are more than your income (€{monthly_income}). Please provide a correct information.      
+        Your total expenses €{total_expenses} are more than your income (€{monthly_income}). Please provide a correct information. 
+  utter_ask_budget_view_request:
+    - text: >
+        Which part of your budget would you like to see? For example income, rent, insurance, groceries, your split, or the whole budget."  
+  utter_no_budget_to_view:
+    - text: >
+        You don't have a saved budget yet. Once you've created
+        and confirmed your budget, you can look at any part of it.
 actions:
   - action_calculate_budget
   - action_suggest_budget
@@ -248,3 +263,5 @@ actions:
   - validate_groceries
   - validate_insurance
   - validate_all_expenses
+  - action_view_budget
+  - action_check_budget_saved
