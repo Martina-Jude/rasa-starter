@@ -226,9 +226,25 @@ responses:
     - text: >
         I can't help you with that, but I can help you with the financial side. Tell me what you need !
 
+  utter_rent_more_than_income:
+    - text: >
+        Your rent cost is more than your income (€{monthly_income}). Please provide a correct information.
+  utter_groceries_more_than_income:
+    - text: >
+        Your grocery cost is more than your income (€{monthly_income}). Please provide a correct information.
+  utter_insurance_more_than_income:
+    - text: >
+        Your insurance cost is more than your income (€{monthly_income}). Please provide a correct information.        
+  utter_all_expenses_more_than_income:
+    - text: >
+        Your total expenses €{total_expenses} are more than your income (€{monthly_income}). Please provide a correct information.      
 actions:
   - action_calculate_budget
   - action_suggest_budget
   - action_adjust_budget
   - action_save_budget
   - action_apply_budget_edit
+  - validate_rent
+  - validate_groceries
+  - validate_insurance
+  - validate_all_expenses

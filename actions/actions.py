@@ -1,6 +1,6 @@
 import re
 from decimal import Decimal
-
+from typing import List, Optional
 from rasa_sdk import Action
 from rasa_sdk.events import SlotSet
 
@@ -255,3 +255,48 @@ class ActionSaveBudget(Action):
     def run(self, dispatcher, tracker, domain):
         # The flow calls this action after the user confirms.
         return [SlotSet("budget_saved", True)]
+
+
+class ValidateAmountBase:
+    expense = None
+    budget = "monthly_income"
+    too_high_response = None
+
+    def run(self, dispatcher, tracker, domain):
+        try:
+            expense = float(tracker.get_slot(self.expense))
+            if expense is None:
+                return []
+            budget = float(tracker.get_slot(self.budget))
+            if expense > budget:
+                dispatcher.utter_message(response=self.too_high_response)
+                return [SlotSet(self.expense, None)]
+        except (ValueError):
+            dispatcher.utter_message(response="utter_incorrect_amount")
+            return [SlotSet(self.expense, None)]
+        except (TypeError):
+            return [SlotSet(self.expense, None)]
+        return []
+class ValidateRent(ValidateAmountBase, Action):
+    expense = "rent"
+    too_high_response = "utter_rent_more_than_income"
+    def name(self): 
+        return "validate_rent"
+    
+class ValidateGroceries(ValidateAmountBase, Action):
+    expense = "groceries"
+    too_high_response = "utter_groceries_more_than_income"
+    def name(self): 
+        return "validate_groceries"    
+
+class ValidateInsurance(ValidateAmountBase, Action):
+    expense = "insurance"
+    too_high_response = "utter_insurance_more_than_income"
+    def name(self): 
+        return "validate_insurance"
+
+class ValidateAllExpenses(ValidateAmountBase, Action):
+    expense = "total_expenses"
+    too_high_response = "utter_all_expenses_more_than_income"
+    def name(self): 
+        return "validate_all_expenses"
