@@ -1,0 +1,198 @@
+version: "3.1"
+nlu:
+  - regex: simple_budget_amount
+    examples: |
+      - ^\s*(?:(?:(?:about|around|approximately)\s+)?(?:€\s*)?[0-9]+(?:[.,][0-9]{1,2})?(?:\s*(?:euros?|€))?(?:\s+max)?|(?:zero|nothing|no cost|(?:i\s+)?(?:do\s+not|don['’]?t)\s+pay(?:\s+(?:anything|for))?(?:\s+for)?(?:\s+(?:my\s+)?(?:rent|insurance|groceries))?)|cancel\s+this\s+budget|never\s+mind|forget\s+it|nevermind|cancel|stop)[.!]?\s*$
+  - regex: simple_budget_review
+    examples: |
+      - ^\s*(?:i\s+am\s+fine\s+with\s+these\s+amounts|i['’]m\s+fine\s+with\s+these\s+amounts|i\s+want\s+to\s+keep\s+this\s+split|stop\s+creating\s+this\s+budget|discard\s+my\s+budget\s+draft|let['’]s\s+keep\s+it\s+like\s+this|everything\s+looks\s+right|lets\s+keep\s+it\s+like\s+this|everything\s+looks\s+good|i\s+am\s+happy\s+with\s+that|okay,\s+it\s+looks\s+right|yes,\s+keep\s+this\s+split|discard\s+this\s+budget|i['’]m\s+happy\s+with\s+that|okay\s+it\s+looks\s+right|yes\s+keep\s+this\s+split|yes,\s+it\s+looks\s+right|yes,\s+keep\s+the\s+split|yes,\s+that['’]s\s+perfect|cancel\s+this\s+budget|forget\s+this\s+budget|i\s+am\s+happy\s+with\s+it|im\s+happy\s+with\s+that|ok,\s+it\s+looks\s+right|yes\s+it\s+looks\s+right|yes\s+keep\s+the\s+split|yes\s+that['’]s\s+perfect|i['’]m\s+happy\s+with\s+it|keep\s+it\s+like\s+this|ok\s+it\s+looks\s+right|that\s+works\s+for\s+me|discard\s+my\s+draft|i\s+want\s+to\s+cancel|keep\s+this\s+budget|that\s+looks\s+right|yes\s+keep\s+this\s+ok|keep\s+this\s+split|that\s+looks\s+good|it\s+looks\s+right|keep\s+the\s+split|save\s+my\s+budget|that['’]s\s+perfect|cancel\s+(?:the|my|this|the\s+current)\s+budget|cancel\s+budget|cancel\s+please|it\s+looks\s+good|it\s+looks\s+okay|it\s+looks\s+fine\s+to\s+me|thank\s+you,?\s+it\s+looks\s+right|okay,?\s+that\s+looks\s+good|looks\s+perfect|please\s+cancel|sure\s+go\s+ahead|yes,\s+go\s+ahead|let['’]s\s+cancel|works\s+for\s+me|yes\s+go\s+ahead|yes,\s+keep\s+it|actually\s+no|it\s+looks\s+ok|looks\s+right|sounds\s+good|that['’]s\s+fine|yes\s+keep\s+it|looks\s+good|looks\s+okay|never\s+mind|that\s+works|yes\s+please|forget\s+it|nevermind|no\s+thanks|go\s+ahead|looks\s+ok|i\s+said\s+keep(?:\s+it)?|i\s+said\s+save\s+it|keep\s+it|not\s+now|perfect|save\s+it|suggest|cancel|change|keep|save|stop|sure|yeah|yup|y\s+es|yess|tes|ues|yea|yep|yes|yws|es|no|ys|(?:and\s+|but\s+)?(?:i\s+(?:also\s+)?want\s+|also\s+|maybe\s+)?(?:add\s+)?more\s+(?:money\s+)?for\s+(?:savings|social activities|unexpected expenses|parties|emergency expenses)|(?:please\s+)?prioriti[sz]e\s+(?:savings|social activities|unexpected expenses|parties|emergency expenses)(?:\s+(?:and\s+)?then\s+(?:savings|social activities|unexpected expenses|parties|emergency expenses)){0,2}|(?:savings|social activities|unexpected expenses|parties|emergency expenses)\s+(?:to\s+)?[0-9]+(?:[.,][0-9]{1,2})?(?:\s*(?:euros?|€))?)[.!]?\s*$
+  - regex: simple_budget_view
+    examples: |
+      - ^\s*(?:my\s+)?(?:income|rent|insurance|groceries|split|savings|remaining|expenses|whole budget|entire budget|all|social activities|unexpected expenses|total expenses)[.!?]?\s*$
+  - intent: simple_budget_answer
+    examples: |
+      - [400](simple_budget_amount)
+      - [about 380](simple_budget_amount)
+      - [240 max](simple_budget_amount)
+      - [5000](simple_budget_amount)
+      - [160](simple_budget_amount)
+      - [0](simple_budget_amount)
+      - [466.5 euros](simple_budget_amount)
+      - [nothing](simple_budget_amount)
+      - [i dont pay for insurance](simple_budget_amount)
+      - [i don't pay for rent](simple_budget_amount)
+      - [yes](simple_budget_review)
+      - [keep it](simple_budget_review)
+      - [keep this split](simple_budget_review)
+      - [no](simple_budget_review)
+      - [save it](simple_budget_review)
+      - [it looks ok](simple_budget_review)
+      - [that works for me](simple_budget_review)
+      - [more for savings](simple_budget_review)
+      - [more for social activities](simple_budget_review)
+      - [cancel](simple_budget_review)
+      - nevermind
+      - never mind
+      - stop
+      - [tes](simple_budget_review)
+      - [it looks right](simple_budget_review)
+      - [ok it looks right](simple_budget_review)
+      - [prioritize savings](simple_budget_review)
+      - [prioritize savings and then unexpected expenses](simple_budget_review)
+      - [add more for unexpected expenses](simple_budget_review)
+      - [and also add more for unexpected expenses](simple_budget_review)
+      - [but i also want more for savings](simple_budget_review)
+      - [savings 100](simple_budget_review)
+  - intent: request_budget_view
+    examples: |
+      - can you tell me my rent?
+      - tell me my rent please
+      - show me my budget
+      - show me my budget.
+      - show me my budge
+      - show my budget
+      - what is my monthly income
+      - can you show me my income amount?
+      - how much is my rent?
+      - how much do I earn?
+      - show me my insurance
+      - what do I spend on groceries?
+      - and now my split please
+      - and my split
+      - and my income?
+      - how much am i saving?
+      - how much did i say i spend on groceries?
+      - show me my split
+      - my split
+      - my rent
+      - my income
+      - show my savings
+      - how much money is left?
+      - i want to inspect my expenses
+      - show my expenses
+      - inspect expenses
+      - show my whole budget
+      - can I see my entire budget?
+      - what are my total expenses?
+      - how much did I allocate to social activities?
+      - what are my unexpected expenses?
+      - can I see my savings allocation again?
+      - show me my spending breakdown
+  - intent: request_menu
+    examples: |
+      - menu
+      - show me the menu
+      - what can you do
+      - so what can you help me with?
+      - what can you help me with
+      - what are my options
+      - what can I ask you
+      - how can you help me
+      - tell me what you can do
+      - list your features
+      - what are your capabilities
+      - what services do you offer
+      - what tasks are available
+      - what do you do
+      - can I see the available options
+  - intent: request_budget_create
+    examples: |
+      - create budget
+      - create a budget
+      - i want to create a budget
+      - make a new budget
+      - start a new budget
+      - help me create my monthly budget
+      - make a monthly budget
+      - plan my monthly budget
+      - set up a budget
+      - build a budget
+      - start budgeting
+      - create a new monthly plan
+      - I want to make a budget
+      - help me plan my expenses
+  - intent: request_budget_edit
+    examples: |
+      - i want to change my budget
+      - can i change my budget?
+      - modify budget
+      - can you put 230 for savings?
+      - update insurance because i dont pay anything for it
+      - i dont pay insurance, can you change it?
+      - i dont pay insurance actually
+      - i don't pay insurance actually
+      - i actually don't pay for insurance
+      - ok let's set them then
+      - set up my split
+      - change my budget
+      - edit my budget
+      - update my budget
+      - adjust a monthly amount
+      - change my rent
+      - change my rent to 500 euros
+      - actually round my rent to 470 euros
+      - round my rent to 470 euros
+      - i want to change my rent to 470 euros
+      - can you update my income to 1500 euros?
+      - update my insurance to 30 euros
+      - correct my groceries to 200
+      - edit my monthly income
+      - change the insurance amount
+      - actually i pay 400 for rent
+      - can you change my grocery budget
+      - I need to correct a monthly expense
+      - replace my monthly income with 1200 euros
+      - my rent has changed
+  - intent: greet
+    examples: |
+      - hello
+      - hi
+      - hey
+      - good morning
+      - good evening
+      - hey there
+      - hi there
+      - hello there
+      - good afternoon
+      - hiya
+  - intent: other_budget_message
+    examples: |
+      - rent
+      - insurance
+      - groceries
+      - income
+      - savings
+      - split
+      - all
+      - yes but change it
+      - I want to put 70 euros towards savings
+      - I like to save more
+      - I feel like it's too little for savings
+      - maybe a little more for unexpected expenses
+      - keep social activities the lowest
+      - increase the amount I save
+      - No but now it's too little for savings again. Prioritize savings and then unexpected expenses
+      - change unexpected expenses to more money
+      - change savings and unexpected expenses
+      - more for emergencies and less for fun
+      - more for parties
+      - i tend to get hurt a lot and need to pay for hospital
+      - I get 400 from my mother and 500 from my job
+      - explain interest rates
+      - record an expense
+      - can I afford a laptop
+      - set a savings goal
+      - tell me a joke
+      - how are you
+      - thank you
+      - goodbye
+      - what are interest rates
+      - i spend 500 and 200 each month
+      - I have not saved any money
+      - no please wait
+      - do not change my rent
+      - not ready to save yet
+      - I want more money for savings
+      - I have 200 dollars
+      - I paid 40 for groceries yesterday
+      - yes but raise my savings

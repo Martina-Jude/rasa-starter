@@ -1,0 +1,336 @@
+test_cases:
+  - test_case: budget creation natural confirmation direct view and cancel restores snapshot
+    steps:
+      - user: create budget
+      - utter: utter_ask_monthly_income
+      - user: "1000"
+      - slot_was_set:
+          - monthly_income: "1000"
+      - utter: utter_ask_rent
+      - user: "300"
+      - slot_was_set:
+          - rent: "300"
+      - utter: utter_ask_insurance
+      - user: i dont pay for insurance
+      - slot_was_set:
+          - insurance: "0"
+      - utter: utter_ask_groceries
+      - user: "250"
+      - slot_was_set:
+          - groceries: "250"
+      - utter: utter_ask_wants_budget_suggestion
+      - user: "yes"
+      - slot_was_set:
+          - savings: 112.5
+      - user: it looks ok
+      - slot_was_set:
+          - budget_saved: true
+      - utter: utter_budget_saved
+      - user: can you tell me my rent?
+      - bot: Your rent is €300.00.
+      - user: show me my budget.
+      - bot: |-
+          Here's your budget:
+          - Monthly income: €1,000.00
+          - Rent: €300.00
+          - Insurance: €0.00
+          - Groceries: €250.00
+          - Total expenses: €550.00
+          - Remaining budget: €450.00
+          - Social activities: €180.00
+          - Unexpected expenses: €157.50
+          - Savings: €112.50
+      - user: and now my split please
+      - bot: |-
+          Here's your budget:
+          - Social activities: €180.00
+          - Unexpected expenses: €157.50
+          - Savings: €112.50
+      - user: so what can you help me with?
+      - utter: utter_show_menu
+      - user: create budget
+      - utter: utter_ask_replace_budget_reply
+      - user: "no"
+      - user: and my income?
+      - bot: Your monthly income is €1,000.00.
+      - user: create budget
+      - utter: utter_ask_replace_budget_reply
+      - user: "yes"
+      - utter: utter_ask_monthly_income
+      - user: "5000"
+      - slot_was_set:
+          - monthly_income: "5000"
+      - user: nevermind
+      - slot_was_set:
+          - monthly_income: "1000"
+          - rent: "300"
+          - budget_saved: true
+      - user: can you tell me my rent?
+      - bot: Your rent is €300.00.
+  - test_case: correct rent while collecting insurance
+    steps:
+      - user: create budget
+      - utter: utter_ask_monthly_income
+      - user: "1000"
+      - user: "300"
+      - utter: utter_ask_insurance
+      - user: Actually round my rent to 470 euros
+      - slot_was_set:
+          - rent: "470"
+      - utter: utter_ask_insurance
+      - user: "30"
+      - slot_was_set:
+          - insurance: "30"
+      - utter: utter_ask_groceries
+  - test_case: keep prior preferences, interpret explicit ranking, and never discard for a typo
+    steps:
+      - user: create budget
+      - utter: utter_ask_monthly_income
+      - user: "1000"
+      - user: "470"
+      - user: "0"
+      - user: "230"
+      - utter: utter_ask_wants_budget_suggestion
+      - user: "yes"
+      - slot_was_set:
+          - savings: 75.0
+      - user: more for savings
+      - slot_was_set:
+          - savings: 105.0
+      - user: and also add more for unexpected expenses
+      - slot_was_set:
+          - social_activities: 74.0
+          - unexpected_expenses: 121.0
+          - savings: 105.0
+      - user: prioritize savings and then unexpected expenses
+      - slot_was_set:
+          - social_activities: 60.0
+          - unexpected_expenses: 105.0
+          - savings: 135.0
+      - user: tes
+      - user: ok it looks right
+      - slot_was_set:
+          - budget_saved: true
+      - utter: utter_budget_saved
+      - user: show me my budge
+      - bot: |-
+          Here's your budget:
+          - Monthly income: €1,000.00
+          - Rent: €470.00
+          - Insurance: €0.00
+          - Groceries: €230.00
+          - Total expenses: €700.00
+          - Remaining budget: €300.00
+          - Social activities: €60.00
+          - Unexpected expenses: €105.00
+          - Savings: €135.00
+  - test_case: zero expense correction and editing an already saved allocation
+    steps:
+      - user: create budget
+      - utter: utter_ask_monthly_income
+      - user: "1000"
+      - user: "400"
+      - user: "15"
+      - utter: utter_ask_groceries
+      - user: i dont pay insurance
+      - slot_was_set:
+          - insurance: "0"
+      - utter: utter_ask_groceries
+      - user: "200"
+      - utter: utter_ask_wants_budget_suggestion
+      - user: "yes"
+      - slot_was_set:
+          - savings: 100.0
+      - user: it looks fine to me
+      - utter: utter_budget_saved
+      - user: can you put 230 for savings?
+      - slot_was_set:
+          - savings: 230.0
+          - fixed_savings: 230.0
+      - user: thank you, it looks right
+      - utter: utter_budget_saved
+      - user: how much am i saving?
+      - bot: Your savings are €230.00.
+      - user: and my income?
+      - bot: Your monthly income is €1,000.00.
+      - user: modify budget
+      - bot: "What would you like to change? We can adjust your income, expenses or how you divide your remaining money."
+      - user: nevermind
+      - user: how much am i saving?
+      - bot: Your savings are €230.00.
+  - test_case: keep only one draft and add an optional split after saving
+    steps:
+      - user: create budget
+      - utter: utter_ask_monthly_income
+      - user: "1400"
+      - user: "400"
+      - user: "20"
+      - utter: utter_ask_groceries
+      - user: i actually don't pay for insurance
+      - slot_was_set:
+          - insurance: "0"
+      - utter: utter_ask_groceries
+      - user: "300"
+      - utter: utter_ask_wants_budget_suggestion
+      - user: create budget
+      - utter: utter_budget_draft_in_progress
+      - utter: utter_ask_wants_budget_suggestion
+      - user: "no"
+      - user: keep
+      - utter: utter_budget_saved
+      - user: show me my income
+      - bot: Your monthly income is €1,400.00.
+      - user: show me my split
+      - bot: "Your remaining €700.00 hasn't been allocated yet. Say 'set up my split' if you'd like to divide it between social activities, unexpected expenses and savings."
+      - user: ok let's set them then
+      - utter: utter_ask_wants_budget_suggestion
+      - user: "yes"
+      - slot_was_set:
+          - savings: 175.0
+      - user: keep it
+      - utter: utter_budget_saved
+      - user: show me my split
+      - bot: |-
+          Here's your budget:
+          - Social activities: €280.00
+          - Unexpected expenses: €245.00
+          - Savings: €175.00
+      - user: create budget
+      - utter: utter_ask_replace_budget_reply
+      - user: "no"
+      - user: show me my income
+      - bot: Your monthly income is €1,400.00.
+  - test_case: natural affirmation, unseen typo, zero expense edit and explicit cancellation
+    steps:
+      - user: i wanna create a budget
+      - utter: utter_ask_monthly_income
+      - user: "1400"
+      - user: "400"
+      - user: "20"
+      - utter: utter_ask_groceries
+      - user: wait, actually I don't pay for insurance because my parents cover it
+      - slot_was_set:
+          - insurance: "0"
+      - utter: utter_ask_groceries
+      - user: change insurance to 20
+      - slot_was_set:
+          - insurance: "20"
+      - utter: utter_ask_groceries
+      - user: change insurance
+      - utter: utter_ask_edit_budget_amount
+      - user: nothing
+      - slot_was_set:
+          - insurance: "0"
+      - utter: utter_ask_groceries
+      - user: "300"
+      - utter: utter_ask_wants_budget_suggestion
+      - user: "no"
+      - user: yeah
+      - utter: utter_budget_saved
+      - user: show me my split
+      - bot: "Your remaining €700.00 hasn't been allocated yet. Say 'set up my split' if you'd like to divide it between social activities, unexpected expenses and savings."
+      - user: ok then split them
+      - utter: utter_ask_wants_budget_suggestion
+      - user: yep
+      - slot_was_set:
+          - savings: 175.0
+      - user: bes
+      - bot: "Did you mean yes? Nothing has changed."
+      - user: cancel the budget
+      - bot: "I've discarded your changes and kept your last saved budget."
+      - user: show me my split
+      - bot: "Your remaining €700.00 hasn't been allocated yet. Say 'set up my split' if you'd like to divide it between social activities, unexpected expenses and savings."
+  - test_case: direct cost edits negative amount rejection and split-specific review
+    steps:
+      - user: create budget
+      - utter: utter_ask_monthly_income
+      - user: "2000"
+      - user: "1300"
+      - user: "0"
+      - utter: utter_ask_groceries
+      - user: "-3"
+      - utter: utter_negative_budget_amount
+      - utter: utter_ask_groceries
+      - user: "300"
+      - utter: utter_ask_wants_budget_suggestion
+      - user: well sometimes i pay rent, so just put it down as 250
+      - slot_was_set:
+          - rent: "250"
+      - utter: utter_ask_wants_budget_suggestion
+      - user: put rent as 1300 euros
+      - slot_was_set:
+          - rent: "1300"
+      - utter: utter_ask_wants_budget_suggestion
+      - user: yeah
+      - slot_was_set:
+          - savings: 100.0
+      - bot: Would you like to save this budget, or change something first?
+      - user: yeah, looks good
+      - utter: utter_budget_saved
+      - user: i want to change my split
+      - bot: How would you like to change your split between social activities, unexpected expenses and savings?
+      - user: put 150 for savings
+      - slot_was_set:
+          - savings: 150.0
+      - user: that's fine
+      - utter: utter_budget_saved
+      - user: i want to see my split
+      - bot: |-
+          Here's your budget:
+          - Social activities: €133.33
+          - Unexpected expenses: €116.67
+          - Savings: €150.00
+  - test_case: ordinary amounts after corrections and negative saved budget edit
+    steps:
+      - user: create budget
+      - utter: utter_ask_monthly_income
+      - user: "1000"
+      - utter: utter_ask_rent
+      - user: actually my income is 1500
+      - slot_was_set:
+          - monthly_income: "1500"
+      - utter: utter_ask_rent
+      - user: around 400 euros
+      - slot_was_set:
+          - rent: "400"
+      - utter: utter_ask_insurance
+      - user: "30"
+      - utter: utter_ask_groceries
+      - user: "200"
+      - utter: utter_ask_wants_budget_suggestion
+      - user: actually my parents pay for my insurance, so i dont pay anything for it
+      - slot_was_set:
+          - insurance: "0"
+      - utter: utter_ask_wants_budget_suggestion
+      - user: Sometimes I pay more for rent, so just put it down as 450
+      - slot_was_set:
+          - rent: "450"
+      - utter: utter_ask_wants_budget_suggestion
+      - user: "yes"
+      - user: yeah, looks good
+      - utter: utter_budget_saved
+      - user: I'd like to change my budget split
+      - bot: How would you like to change your split between social activities, unexpected expenses and savings?
+      - user: put exactly 400 euros into savings
+      - slot_was_set:
+          - savings: 400.0
+      - user: I'm happy with this
+      - utter: utter_budget_saved
+      - user: change my income
+      - utter: utter_ask_edit_budget_amount
+      - user: "-100"
+      - utter: utter_negative_budget_amount
+      - utter: utter_ask_edit_budget_amount
+      - user: "1800"
+      - slot_was_set:
+          - monthly_income: "1800"
+      - bot: Would you like to save this budget, or change something first?
+      - user: put rent as 500 euros
+      - slot_was_set:
+          - rent: "500"
+      - user: keep it
+      - utter: utter_budget_saved
+      - user: show my income
+      - bot: Your monthly income is €1,800.00.
+      - user: show rent
+      - bot: Your rent is €500.00.
