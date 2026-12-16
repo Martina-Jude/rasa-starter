@@ -1,5 +1,9 @@
 flows:
   greet_user:
+    nlu_trigger:
+      - intent:
+          name: greet
+          confidence_threshold: 0.85
     description: >-
       Greet the user and introduce MyPiggybank.
       Start when the user says hello, hi, hey, or good morning.
@@ -8,291 +12,369 @@ flows:
       - action: utter_ask_help
 
   show_menu:
+    always_include_in_prompt: true
+    nlu_trigger:
+      - intent:
+          name: request_menu
+          confidence_threshold: 0.85
     description: >-
-      Show the user the available MyPiggybank features when they ask
-      for the menu, options, or what the chatbot can do.
+      Show available features, menu, options, or capabilities, including "so what can you help me with?". Start even when another task is active; resume that task after the menu. Never treat this as chitchat.
     steps:
       - action: utter_show_menu
-      - action: utter_ask_help
+        next:
+          - if: slots.budget_stage is "collecting" or slots.budget_stage is "reviewing"
+            then: END
+          - else: menu_help
+      - id: menu_help
+        action: utter_ask_help
 
   create_budget:
+    name: create budget
+    nlu_trigger:
+      - intent:
+          name: request_budget_create
+          confidence_threshold: 0.85
     description: >-
-      Help the user create a new monthly budget. Start when they ask
-      to make or set up a budget, plan their monthly spending, manage
-      their money, keep track of expenses, or allocate their income
-      across expenses and savings. For an explicit request to change
-      income, rent, insurance, or groceries, use edit_budget_amount.
-
+      Start for an explicit request to create or plan a monthly budget.
+      Collect monthly income, rent, insurance and groceries.
+      A standalone amount answers the active question. Explicit changes to
+      a named existing field use edit_budget_amount; questions about known
+      amounts use view_budget. Do not start a new flow for an amount alone.
+      If a draft is already collecting or reviewing, do not start a second
+      budget draft. Finish or cancel the current draft first.
+      When asked whether to replace an existing saved budget, fill
+      replace_budget_reply, not budget_input or budget_review_reply.
     steps:
-      - set_slots:
-          - budget_stage: collecting
+      - noop: true
+        next:
+          - if: slots.budget_stage is "collecting" or slots.budget_stage is "reviewing"
+            then: draft_in_progress
+          - if: slots.budget_saved or slots.saved_budget_snapshot is not null
+            then: ask_replace
+          - else: begin_budget
 
-      - collect: monthly_income
+      - id: draft_in_progress
+        action: utter_budget_draft_in_progress
+        next: END
+
+      - id: ask_replace
+        set_slots:
+          - replace_budget_reply: null
+
+      - collect: replace_budget_reply
+        ask_before_filling: true
         description: >-
-          Extract the user's total monthly income in euros.
-          If the user lists separate income sources, add all of
-          their monthly amounts together. When the user is answering
-          the monthly income question, treat amounts with no stated
-          frequency as monthly unless the message suggests otherwise.
+          Answer to whether to create a new draft and eventually replace the saved budget.
+          Extract yes or no only; never treat an unclear reply or unrelated message as yes.
+        next: check_replace
 
-          If the user gives a total and then explains where it comes
-          from, count each source only once. If the stated total and
-          breakdown disagree, leave the slot empty. Exclude expenses,
-          one-time payments, and amounts in other currencies. If a
-          recurring amount is explicitly weekly or yearly, leave the
-          slot empty so the assistant can ask for its monthly equivalent.
+      - id: check_replace
+        action: action_check_replace_budget
+        next:
+          - if: slots.replace_budget_decision is "replace"
+            then: begin_budget
+          - if: slots.replace_budget_decision is "keep"
+            then: END
+          - else: ask_replace
 
-          Store only the total as a decimal string with no currency
-          symbol or thousands separators. For example, "My mom gives
-          me 300 euros, I get 1000 from my job, and my dad gives me
-          250 euros" becomes "1550".
-        rejections:
-          - if: 'not (slots.monthly_income matches "^[0-9]+([.][0-9]{1,2})?$")'
-            utter: utter_incorrect_amount
+      - id: begin_budget
+        action: action_begin_budget
+        next:
+          - if: slots.budget_question is "done"
+            then: review
+          - else: collect_amount
 
-      - action: utter_budget_income_received
+      - id: collect_amount
+        set_slots:
+          - budget_input: null
 
-      - collect: rent
+      - collect: budget_input
         description: >-
-          Extract the amount the user personally pays in rent each month,
-          in euros. Store it as a decimal string, such as "550" or
-          "550.50". If the user clearly says they pay no rent, store "0".
-          Leave the slot empty if the monthly rent is unclear.
-          When the current question asks for rent, a reply like "400"
-          or "my rent is 400 euros" fills rent with "400".
-          A plain amount answers the current question.
-        rejections:
-          - if: 'not (slots.rent matches "^[0-9]+([.][0-9]{1,2})?$")'
-            utter: utter_incorrect_amount
+          Extract the amount in euros for the current question only.
+          Return one nonnegative decimal string, without currency symbols.
+          Accept estimates, such as "about 380" or "240 max". If asked
+          for income, sum distinct monthly sources without double counting.
+          If asked for an expense and the user says they pay nothing,
+          return "0". Recognize "I dont pay for insurance" and "I don't pay for insurance" as zero when insurance is asked. For "never mind", "nevermind", or "cancel", cancel the flow rather than treating it as a financial amount. Do not convert weekly/yearly or foreign amounts.
+          Return "negative" when the user enters a negative number,
+          and "invalid" when the amount is ambiguous or otherwise invalid.
+          A standalone amount always answers the latest question, even
+          if it equals an earlier amount. Explicit changes to another
+          named field go to edit_budget_amount, and viewing requests go
+          to view_budget; leave this slot empty for those requests.
+          Do not start other flows for plain amounts.
+        next: store_amount
 
-      - action: utter_budget_rent_received
+      - id: store_amount
+        action: action_store_budget_input
+        next:
+          - if: slots.budget_question is "cancelled"
+            then:
+              - action: action_discard_budget
+              - action: utter_ask_help
+                next: END
+          - if: slots.budget_question is "done"
+            then: review
+          - else: collect_amount
 
-      - collect: insurance
-        description: >-
-          Extract the amount the user personally pays for insurance each
-          month in euros. Store it as a decimal string, such as "130"
-          or "130.50". If the user clearly says they pay nothing for
-          insurance, store "0". If they give a yearly amount or the
-          monthly amount is unclear, leave the slot empty so the
-          assistant can ask for a monthly amount.
-        rejections:
-          - if: 'not (slots.insurance matches "^[0-9]+([.][0-9]{1,2})?$")'
-            utter: utter_incorrect_amount
-
-      - action: utter_budget_insurance_received
-
-      - collect: groceries
-        description: >-
-          Extract the amount the user personally spends on groceries
-          each month in euros. Accept a single estimate and store it
-          as a decimal string, such as "250" or "250.50". If the user
-          says they spend nothing on groceries, store "0". Leave the
-          slot empty if the amount is unclear or explicitly for a
-          different period.
-        rejections:
-          - if: 'not (slots.groceries matches "^[0-9]+([.][0-9]{1,2})?$")'
-            utter: utter_incorrect_amount
-
-      - action: utter_budget_groceries_received
-      - link: review_budget
-
-    persisted_slots:
-      - monthly_income
-      - rent
-      - insurance
-      - groceries
+      - id: review
+        link: review_budget
 
   review_budget:
+    name: review budget
     description: >-
-      Show the monthly budget summary and review the split.
-      Requests to change monthly income, rent, insurance, or groceries
-      go to edit_budget_amount. A request to change savings, social
-      activities, or unexpected expenses belongs to this review.
-    if: False
-
+      Internal continuation of budget creation or editing, never start independently.
+      Review the current budget and its optional split. Interpret replies
+      to the current review question through budget_review_reply only.
+      ALL requests to increase, decrease, prioritize, rank or change savings,
+      social activities, or unexpected expenses belong to this flow, not view_budget.
+      An explicit change to income, rent, insurance or groceries goes to
+      edit_budget_amount; viewing requests go to view_budget.
+    if: slots.budget_stage is "reviewing"
+    # This flag belongs to the saved budget, not the lifetime of review_budget.
+    persisted_slots:
+      - budget_saved
     steps:
+      - noop: true
+        next:
+          - if: slots.budget_edit_outcome is "open_review"
+            then: ask_current_edit
+          - if: slots.budget_edit_outcome is "open_split"
+            then: ask_split_edit
+          - else: restart_budget_review
+      - id: ask_current_edit
+        set_slots:
+          - budget_edit_outcome: null
+          - budget_review_reply: null
+          - budget_saved: false
+          - review_phase: adjust
+        next: review_question
+      - id: ask_split_edit
+        set_slots:
+          - budget_edit_outcome: null
+          - budget_review_reply: null
+          - budget_saved: false
+          - review_phase: split_adjust
+        next: review_question
       - id: restart_budget_review
         set_slots:
           - budget_stage: reviewing
           - budget_edit_outcome: null
-          - wants_budget_suggestion: null
+          - budget_review_reply: null
           - budget_adjustment_request: null
-          - budget_confirmed: null
+          - review_phase: suggestion
 
       - action: action_calculate_budget
-      - action: validate_all_expenses
         next:
           - if: slots.remaining_budget > 0
-            then: show_budget_summary
+            then: summary
           - if: slots.remaining_budget is not null
-            then: confirm_budget
+            then: review_without_split
           - else: END
 
-      - id: show_budget_summary
-        action: utter_budget_summary
+      - id: summary
+        action: action_show_budget_summary
+        next: review_question
 
-      - collect: wants_budget_suggestion
+      - id: review_without_split
+        set_slots:
+          - review_phase: review
+        next: review_question
+
+      - id: review_question
+        set_slots:
+          - budget_review_reply: null
+          - budget_adjustment_request: null
+
+      - collect: budget_review_reply
         description: >-
-          Determine whether the user wants a suggested allocation of
-          their remaining monthly money between social activities,
-          unexpected expenses, and savings.
+          The single reply to the current budget review question. When
+          asked whether to suggest a split, return "yes" or "no".
+          When asked whether the budget is correct, return "save" for
+          yes, yeah, yep, yup, keep it, keep this split, looks good, it looks ok, that works, or save it.
+          A short unfamiliar reply might be a typo. Never interpret it as
+          cancellation; return invalid if uncertain.
+          Return "change" for no or a request to change without details.
+          Return "suggest" for an explicit request for another suggestion.
+          Return "cancel" ONLY for an explicit request to discard or stop the budget.
+          Never cancel for a typo, unclear reply, disagreement with a split, "no", or
+          a request to change allocations. Return "invalid" if uncertain.
+          "it looks right", "ok it looks right", "it looks fine to me",
+          "thank you, it looks right" and "okay, that looks good" are confirmations.
+          Do not confirm a message with a condition, uncertainty or negation.
+          For an ordered preference like "prioritize savings and then unexpected expenses",
+          return rank:savings>unexpected_expenses. For "prioritize savings" return rank:savings.
+          For "keep social activities lowest", return social_activities=lowest.
+          Combine changes such as unexpected_expenses=more|social_activities=lowest.
+          Allocation adjustment requests never start view_budget.
+          To change the allocation, return category=value with each
+          change separated by a pipe. Categories are social_activities,
+          unexpected_expenses, savings; values are exact decimal amounts,
+          more, or flexible. Examples: "I like to save, so more for that"
+          is savings=more; "I want more money for social activities" is
+          social_activities=more; "70 euros for savings" is savings=70;
+          "forget the fixed amount for savings" is savings=flexible.
+          "forget all fixed amounts" is release_all.
+          "forget the 200 euros for savings, just prioritize it above the rest"
+          is savings=flexible|rank:savings. "put exactly 200 euros into savings"
+          is savings=200. A request to change a named essential expense to zero
+          starts edit_budget_amount, not a split adjustment.
+          Return "invalid" if unclear. For an explicit edit to income,
+          rent, insurance or groceries, leave this slot empty and start
+          edit_budget_amount; for viewing, start view_budget.
+        next: interpret_reply
 
-          Store true if the user agrees to receive a suggestion.
-          Examples include "yes", "sure", "please", "show me", and
-          "I don't know how to divide my money".
-
-          Store false if the user declines the suggestion or prefers
-          to manage the remaining money themselves. Examples include
-          "no", "no thanks", "not now", and "I'll decide myself".
-
-          Interpret the answer in the context of the most recent
-          question. Leave the slot empty if the reply is ambiguous
-          or asks to change income, rent, insurance, or groceries.
+      - id: interpret_reply
+        action: action_interpret_review_reply
         next:
-          - if: slots.budget_edit_outcome is "restart"
+          - if: slots.review_result is "restart"
             then: restart_budget_review
-          - if: slots.wants_budget_suggestion
+          - if: slots.review_result is "save"
+            then: save_budget
+          - if: slots.review_result is "suggest"
             then: suggest_budget
-          - else: confirm_budget
+          - if: slots.review_result is "adjust"
+            then: apply_budget_adjustment
+          - if: slots.review_result is "cancel"
+            then: cancel_budget
+          - else: review_question
 
       - id: suggest_budget
         action: action_suggest_budget
-
-      - action: utter_budget_suggestion
-        next: adjust_budget
-
-      - id: adjust_budget
-        set_slots:
-          - budget_adjustment_request: null
-
-      - collect: budget_adjustment_request
-        description: >-
-          Interpret the user's requested change to the current split.
-          Use "keep" if they want to keep it. Use "suggest" if they ask
-          for ideas or say yes without specifying a change.
-
-          Otherwise, record each change as category=value, separated by
-          a pipe. Use only social_activities, unexpected_expenses, and
-          savings as categories. Each value may be an exact euro amount,
-          "more", or "flexible". Write exact amounts as decimal strings
-          without a currency symbol or thousands separators.
-
-          Use "flexible" when the user asks to forget, unlock, or stop
-          keeping a category at its previous exact amount. This allows
-          the amount to change. Use 0 only if the user explicitly wants
-          to allocate zero euros.
-
-          "70 euros for savings" becomes "savings=70".
-          "More for going out and savings" becomes
-          "social_activities=more|savings=more".
-          "Forget the fixed amount for savings" becomes "savings=flexible".
-          "Forget the amounts for savings and unexpected expenses,
-          just make the social activities amount bigger" becomes
-          "savings=flexible|unexpected_expenses=flexible|social_activities=more".
-          "Forget all the fixed split amounts" becomes
-          "social_activities=flexible|unexpected_expenses=flexible|savings=flexible".
-          If the user also gives a new amount or asks for more in a
-          category, use that instruction for that category once.
-
-          Leave the slot empty if the user asks to change income, rent,
-          insurance, or groceries. If a split request is ambiguous,
-          return "invalid".
-        next:
-          - if: slots.budget_edit_outcome is "restart"
-            then: restart_budget_review
-          - if: slots.budget_adjustment_request is "keep"
-            then: confirm_budget
-          - else: apply_budget_adjustment
+      - action: action_show_budget_suggestion
+        next: review_question
 
       - id: apply_budget_adjustment
         action: action_adjust_budget
-        next: adjust_budget
+        next: review_question
 
-      - id: confirm_budget
-        set_slots:
-          - budget_confirmed: null
-
-      - collect: budget_confirmed
-        description: >-
-          Store true if the user confirms that everything looks correct.
-          Store false if the user says the plan needs more work or
-          asks to adjust the split. Leave the slot empty if the
-          response is unclear or asks to change income, rent,
-          insurance, or groceries.
-        next:
-          - if: slots.budget_edit_outcome is "restart"
-            then: restart_budget_review
-          - if: slots.budget_confirmed
-            then: save_budget
-          - else: revise_budget
-
-      - id: revise_budget
-        action: utter_budget_revision
-        next:
-          - if: slots.wants_budget_suggestion
-            then: adjust_budget
-          - else: restart_budget_review
+      - id: cancel_budget
+        action: action_discard_budget
+      - action: utter_ask_help
+        next: END
 
       - id: save_budget
         action: action_save_budget
-
       - action: utter_budget_saved
       - action: utter_ask_help
 
   edit_budget_amount:
+    nlu_trigger:
+      - intent:
+          name: request_budget_edit
+          confidence_threshold: 0.85
     always_include_in_prompt: true
     description: >-
-      Start whenever the user explicitly asks to change or correct their
+      Start whenever the user explicitly asks to change, round, update, or correct their
       monthly income, rent, insurance, or groceries, including while
       answering a budget question. For example, "Wait, change my rent to
       600 euros" starts this flow with field rent and amount 600.
       If the user names a field without a new amount, ask for the amount.
-      A bare number answers the current question.
-      Changes to savings, social activities, or unexpected expenses
-      belong to the budget split.
+      A bare number answers the current question, never a request to
+      start this flow or correct an earlier field. Only start this flow
+      for an explicit request to change a named budget field, or an
+      explicit request to edit the budget without naming a field yet.
+      Also start for an explicit request to change a saved budget or its
+      split, allocations, savings, social activities, or unexpected expenses.
+      "I want to change my budget split" opens the allocation review,
+      not an income or essential-expense amount question. When review_budget
+      is already active, allocation requests can use its current reply slot.
+      Requests to stop paying a named expense set its amount to zero,
+      including "I actually don't pay for insurance" or "I don't pay insurance actually".
+      Start for "set up my split" or "okay let's set them then" when referring
+      to unallocated budget categories. No bare amount starts this flow.
 
+    # A link ends this flow; preserve the outcome until review_budget consumes it.
+    persisted_slots:
+      - budget_edit_outcome
     steps:
-      - collect: edit_budget_field
+      - set_slots:
+          - adjustment_redirect: false
+          - budget_edit_outcome: null
+      - action: action_prepare_budget_edit
+        next:
+          - if: slots.adjustment_redirect
+            then: END
+          - if: slots.budget_edit_outcome is "adjust_start"
+            then: adjust_saved
+          - if: slots.budget_edit_outcome is "open_review" or slots.budget_edit_outcome is "open_split" or slots.budget_edit_outcome is "start"
+            then: open_review
+          - else: collect_edit_field
+      - id: adjust_saved
+        action: action_adjust_budget
+        next: open_review
+      - id: collect_edit_field
+        collect: edit_budget_field
         description: >-
           Identify the amount the user wants to change. Store one of
-          income, rent, insurance, or groceries. If unclear, leave the
-          slot empty so the assistant can ask which one.
+          income, rent, insurance, groceries, or split (for how remaining
+          money is allocated). If unclear, leave it empty or return invalid.
+        rejections:
+          - if: 'not (slots.edit_budget_field matches "^(income|rent|insurance|groceries|split)$")'
+            utter: utter_invalid_edit_field
+        next:
+          - if: slots.edit_budget_field is "split"
+            then: route_split
+          - else: collect_new_amount
 
-      - collect: edit_budget_amount
+      - id: route_split
+        action: action_open_split_edit
+        next:
+          - if: slots.adjustment_redirect
+            then: END
+          - else: open_review
+
+      - id: collect_new_amount
+        collect: edit_budget_amount
         description: >-
           Extract the new monthly euro amount for the selected field.
           Store one decimal string without a currency symbol or
           thousands separators. For income, add separate monthly
           income sources when the user gives a full breakdown.
           If the user just asks to change a field, leave the slot empty
-          so the assistant can ask for the new amount. Return "invalid"
-          for a negative amount. Fill this slot when the user gives the
+          so the assistant can ask for the new amount. Return "negative"
+          for a negative amount, never remove a minus sign. Fill this slot when the user gives the
           replacement amount with the edit request or in response to
-          the assistant asking for it.
+          the assistant asking for it. If the user no longer pays this
+          named expense, set the amount to "0". Also normalize a plain
+          "nothing", "zero", or "no cost" reply to "0".
         rejections:
-          - if: 'not (slots.edit_budget_amount matches "^[0-9]+([.][0-9]{1,2})?$")'
+          - if: 'slots.edit_budget_amount is "negative" or slots.edit_budget_amount matches "^[-−]"'
+            utter: utter_negative_budget_amount
+          - if: 'not (slots.edit_budget_amount matches "(?i)^(?:[0-9]+([.][0-9]{1,2})?|nothing|zero|no cost|i pay nothing)$")'
             utter: utter_incorrect_amount
 
       - action: action_apply_budget_edit
         next:
           - if: slots.budget_edit_outcome is "start"
-            then:
-              - link: review_budget
+            then: open_review
           - else: END
+      - id: open_review
+        link: review_budget
   view_budget:
+    always_include_in_prompt: true
+    nlu_trigger:
+      - intent:
+          name: request_budget_view
+          confidence_threshold: 0.85
     name: view budget
     description: >
+      ONLY start for a request to display already known budget data.
+      Never start for "more for savings", "add more for unexpected expenses",
+      "prioritize savings and then unexpected expenses", or any other
+      change to the split. Those are review_budget adjustments.
+      Short read follow-ups such as "my rent" and "my split" are valid.
       Start when the user wants to see, check, or asks the value of their budget
       or any part of it: monthly income, rent, insurance, groceries, total
       expenses, remaining money, or the split between social activities,
       unexpected expenses and savings. Examples: "show my income",
       "how much is my rent?", "how much are my savings?", "what do I spend on
-      groceries?". Always output `start flow view_budget` for these messages,
-      together with `set slot budget_view_request` for the requested part,
-      for example `start flow view_budget` and
-      `set slot budget_view_request savings`. Never output only the set slot
-      command. Use this even in the middle of another flow. This is only for
-      viewing, not for changing values.
+      groceries?". Start this flow for a new explicit viewing request,
+      even during budget creation. If the flow is already active,
+      answer its current question by filling budget_view_request only.
+      Never start this flow again just to fill its current slot.
+      A standalone number is not a viewing request. This flow is only
+      for viewing, not for changing values.
     steps:
       - action: action_check_budget_saved
         next:
@@ -306,14 +388,20 @@ flows:
         next: END
 
       - id: ask_what_to_view
+        action: action_prepare_budget_view
+        next:
+          - if: slots.adjustment_redirect
+            then: END
+          - else: collect_view
+      - id: collect_view
         collect: budget_view_request
         description: >
-          Only set together with `start flow view_budget`. Comma-separated list
-          of what the user wants to see. Use only these values: income, rent,
+          Comma-separated list of what the user wants to see.
+          Fill this slot directly when the flow is already asking which
+          part to view. Use only these values: income, rent,
           insurance, groceries, total_expenses, remaining, social_activities,
           unexpected_expenses, savings, split (all three of social activities,
-          unexpected expenses and savings), all (only when the user asks for the
-          whole or entire budget). Include only what the user actually asked for.
+          unexpected expenses and savings), expenses (rent, insurance, groceries and total expenses), all (for a whole, entire, or unspecified budget request such as "show me my budget"). Include only what the user actually asked for.
         next: show_budget
 
       - id: show_budget

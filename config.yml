@@ -1,7 +1,25 @@
 recipe: default.v1
 language: en
 pipeline:
+- name: WhitespaceTokenizer
+- name: CountVectorsFeaturizer
+- name: CountVectorsFeaturizer
+  analyzer: char_wb
+  min_ngram: 2
+  max_ngram: 5
+- name: RegexEntityExtractor
+  case_sensitive: false
+  use_lookup_tables: false
+  use_regexes: true
+  use_word_boundaries: false
+- name: DIETClassifier
+  entity_recognition: false
+  epochs: 60
+  constrain_similarities: true
+- name: piggybank_nlu.view_router.ExplicitBudgetViewRouter
+- name: NLUCommandAdapter
 - name: CompactLLMCommandGenerator
+  minimize_num_calls: true
   llm:
     model_group: rasa_command_generation_model
   flow_retrieval:

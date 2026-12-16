@@ -110,6 +110,11 @@ document.addEventListener('DOMContentLoaded', () => {
     // State
     let isTyping = false;
     let conversationContext = {};
+    let ready = false;
+    let resetting = false;
+    let generation = 0;
+    let activeRequest = null;
+    sendButton.disabled = true;
 
     // Initialize
     chatInput.focus();
@@ -121,6 +126,11 @@ document.addEventListener('DOMContentLoaded', () => {
     chatInput.addEventListener('keydown', handleInputKeydown);
     sendButton.addEventListener('click', sendMessage);
     clearButton.addEventListener('click', clearChat);
+    window.sendToRasa = (message) => {
+        if (!ready || resetting || activeRequest) return;
+        chatInput.value = message;
+        sendMessage();
+    };
 
     // Initialize the voices as soon as possible
     function initVoices() {
@@ -172,8 +182,9 @@ document.addEventListener('DOMContentLoaded', () => {
             
             // If we have content, send after a short delay to allow user to see what was recognized
             if (chatInput.value.trim()) {
+                const speechGeneration = generation;
                 setTimeout(() => {
-                    sendMessage();
+                    if (speechGeneration === generation && !resetting) sendMessage();
                 }, 1000);
             }
         };
@@ -206,12 +217,18 @@ document.addEventListener('DOMContentLoaded', () => {
     async function initChatbot() {
         try {
             console.log('Initializing Chatbot...');
-            // Load previous conversations for context
+            const response = await fetch('/api/conversation', {method: 'POST'});
+            if (!response.ok) throw new Error('Unable to initialize conversation');
+            const state = await response.json();
+            if (state.fresh) await window.DB.db.conversations.clear();
+            // Load previous messages only for the current browser session.
             const conversations = await loadRecentConversations();
             conversations.forEach((conversation) => {
                 addMessageToChat(conversation.sender, conversation.message, Date.parse(conversation.timestamp), false);
             })
 
+            ready = true;
+            sendButton.disabled = false;
             console.log('Chatbot initialization complete');
         } catch (error) {
             console.error('Error initializing Chatbot:', error);
@@ -232,7 +249,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
                 // Update context with historical data
                 conversationContext.history = recentConversations;
-                console.log('Loaded conversation history for context:', conversationContext);
+                console.log('Loaded conversation history');
             }
 
             return conversations;
@@ -264,7 +281,11 @@ document.addEventListener('DOMContentLoaded', () => {
      */
     function sendMessage() {
         const message = chatInput.value.trim();
-        if (!message) return;
+        if (!message || !ready || resetting || activeRequest) return;
+        const requestGeneration = generation;
+        const controller = new AbortController();
+        activeRequest = controller;
+        sendButton.disabled = true;
 
         // Current timestamp
         const timestamp = new Date();
@@ -293,7 +314,8 @@ document.addEventListener('DOMContentLoaded', () => {
             headers: {
                 'Content-Type': 'application/json'
             },
-            body: JSON.stringify({ message: message, context: conversationContext })
+            body: JSON.stringify({ message: message, context: conversationContext }),
+            signal: controller.signal
         })
             .then(response => {
                 if (!response.ok) {
@@ -302,7 +324,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 return response.json();
             })
             .then(data => {
-                console.log("Response from Rasa:", data); // Debug: log the response
+                if (requestGeneration !== generation) return;
+                console.log("Response received from Rasa");
                 const responseTimestamp = new Date();
                 hideTypingIndicator();
 
@@ -317,10 +340,17 @@ document.addEventListener('DOMContentLoaded', () => {
                 handleRasaResponse(data, responseTimestamp);
             })
             .catch(error => {
+                if (requestGeneration !== generation || error.name === 'AbortError') return;
                 const errorTimestamp = new Date();
                 console.error('Error getting response from Rasa:', error);
                 hideTypingIndicator();
-                addMessageToChat('bot', 'Sorry, I encountered a network error. Please try again later.', errorTimestamp);
+                addMessageToChat('bot', 'Sorry, I could not get a response. Please try again later.', errorTimestamp);
+            })
+            .finally(() => {
+                if (requestGeneration !== generation) return;
+                activeRequest = null;
+                hideTypingIndicator();
+                sendButton.disabled = !ready || resetting;
             });
     }
 
@@ -330,7 +360,7 @@ document.addEventListener('DOMContentLoaded', () => {
      * @param {Date} timestamp - Timestamp when response was received
      */
     function handleRasaResponse(response, timestamp) {
-        console.log("Processing response:", response);
+        console.log("Processing response");
         
         // Check if response is an array (direct messages)
         if (Array.isArray(response)) {
@@ -453,21 +483,9 @@ document.addEventListener('DOMContentLoaded', () => {
         const textDiv = document.createElement('div');
         textDiv.classList.add('message-text');
 
-        // Format the text content properly
-        // Check if the text contains HTML and handle accordingly
-        if (/<[a-z][\s\S]*>/i.test(text)) {
-            // If the text contains HTML, set it as innerHTML
-            textDiv.innerHTML = text;
-        } else {
-            // Convert plain text to HTML with line breaks and formatting
-            const formattedText = text
-                .replace(/\n/g, '<br>')
-                .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
-                .replace(/\*(.*?)\*/g, '<em>$1</em>')
-                .replace(/```(.*?)/gs, '<pre><code>$1</code></pre>')
-                .replace(/`(.*?)`/g, '<code>$1</code>');
-            textDiv.innerHTML = formattedText;
-        }
+        // Treat user and bot messages as text, never executable HTML.
+        textDiv.textContent = text;
+        textDiv.style.whiteSpace = 'pre-wrap';
 
         const timeDiv = document.createElement('div');
         timeDiv.classList.add('message-time');
@@ -542,31 +560,36 @@ document.addEventListener('DOMContentLoaded', () => {
     /**
      * Clear chat messages with confirmation
      */
-    function clearChat() {
-        // Show a confirmation dialog
-        const confirmClear = confirm("Are you sure you want to clear the chat history? This action cannot be undone.");
-
-        if (confirmClear) {
-            const messages = Array.from(document.querySelectorAll('.message'));
-            messages.forEach(msg => msg.remove());
-
-            // Clear conversations from database
-            clearConversationsFromDB();
-
-            // Reset conversation context
-            conversationContext = {};
-        }
-    }
-
-    /**
-     * Clear conversations from the database
-     */
-    async function clearConversationsFromDB() {
+    async function clearChat() {
+        if (resetting || !ready || !confirm("Start a fresh conversation? This clears this chat and its current budget state.")) return;
+        resetting = true;
+        sendButton.disabled = true;
+        clearButton.disabled = true;
         try {
+            const response = await fetch('/api/conversation/reset', {method: 'POST'});
+            if (!response.ok) throw new Error('Unable to reset conversation');
+            // Any response from the old chat is now obsolete.
+            generation++;
+            if (activeRequest) activeRequest.abort();
+            activeRequest = null;
+            hideTypingIndicator();
+            chatMessages.querySelectorAll('.message').forEach(msg => msg.remove());
+            conversationContext = {};
+            chatInput.value = '';
+            autoResizeTextarea();
+            if (recognition && isListening) recognition.abort();
+            synth.cancel();
+            speakTextQueue = [];
+            isSpeaking = false;
             await window.DB.db.conversations.clear();
-            console.log('Deleted all conversations from database');
+            chatInput.focus();
         } catch (error) {
-            console.error('Error clearing conversations from database:', error);
+            console.error('Unable to clear conversation:', error);
+            alert('Could not complete the reset. Please try Clear again.');
+        } finally {
+            resetting = false;
+            clearButton.disabled = false;
+            sendButton.disabled = !ready || !!activeRequest;
         }
     }
 
@@ -581,45 +604,3 @@ document.addEventListener('DOMContentLoaded', () => {
 
 // Make the function available globally
 window.speakText = speakText;
-
-// Helper function for LLM action buttons to send messages to Rasa
-function sendToRasa(message) {
-    // Create a timestamp
-    const timestamp = new Date();
-    
-    // Show message in chat
-    addMessageToChat('user', message, timestamp);
-    
-    // Show typing indicator
-    showTypingIndicator();
-    
-    // Send to Rasa
-    fetch('/api/send_message', {
-        method: 'POST',
-        headers: {
-            'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({ message: message, context: conversationContext })
-    })
-    .then(response => {
-        if (!response.ok) {
-            throw new Error(`Server responded with ${response.status}: ${response.statusText}`);
-        }
-        return response.json();
-    })
-    .then(data => {
-        const responseTimestamp = new Date();
-        hideTypingIndicator();
-        
-        // Process response
-        handleRasaResponse(data, responseTimestamp);
-    })
-    .catch(error => {
-        console.error('Error communicating with Rasa:', error);
-        hideTypingIndicator();
-        addMessageToChat('bot', 'Sorry, I encountered an error processing that request.', new Date());
-    });
-}
-
-// Make sendToRasa available globally
-window.sendToRasa = sendToRasa;

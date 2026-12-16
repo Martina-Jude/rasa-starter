@@ -1,104 +1,209 @@
 
 version: "3.1"
+intents:
+  - simple_budget_answer
+  - other_budget_message
+  - request_budget_view
+  - request_menu
+  - request_budget_edit
+  - request_budget_create
+  - greet
+
+entities:
+  - simple_budget_amount
+  - canonical_budget_amount
+  - explicit_edit_field
+  - explicit_edit_amount
+  - zero_budget_amount
+  - negative_budget_amount
+  - budget_split_choice
+  - simple_budget_review
+  - simple_budget_view
 
 slots:
   monthly_income:
     type: text
     mappings:
-      - type: from_llm
+      - type: controlled
   rent:
     type: text
     mappings:
-      - type: from_llm
+      - type: controlled
   insurance:
     type: text
     mappings:
-      - type: from_llm
+      - type: controlled
   groceries:
     type: text
     mappings:
-      - type: from_llm
+      - type: controlled
   edit_budget_field:
-    type: categorical
-    values:
-      - income
-      - rent
-      - insurance
-      - groceries
+    type: text
     mappings:
+      - type: from_entity
+        entity: explicit_edit_field
+        conditions:
+          - active_flow: edit_budget_amount
+      - type: from_entity
+        entity: budget_split_choice
+        conditions:
+          - active_flow: edit_budget_amount
       - type: from_llm
+        allow_nlu_correction: true
 
   edit_budget_amount:
     type: text
     mappings:
+      - type: from_entity
+        entity: canonical_budget_amount
+        conditions:
+          - active_flow: edit_budget_amount
+      - type: from_entity
+        entity: explicit_edit_amount
+        conditions:
+          - active_flow: edit_budget_amount
+      - type: from_entity
+        entity: negative_budget_amount
+        conditions:
+          - active_flow: edit_budget_amount
+      - type: from_entity
+        entity: zero_budget_amount
+        conditions:
+          - active_flow: edit_budget_amount
+      - type: from_llm
+        allow_nlu_correction: true
+
+  budget_input:
+    type: text
+    mappings:
+      - type: from_entity
+        entity: zero_budget_amount
+        conditions:
+          - active_flow: create_budget
+      - type: from_entity
+        entity: canonical_budget_amount
+        conditions:
+          - active_flow: create_budget
+      - type: from_entity
+        entity: negative_budget_amount
+        conditions:
+          - active_flow: create_budget
+      - type: from_entity
+        entity: simple_budget_amount
+        conditions:
+          - active_flow: create_budget
+      - type: from_llm
+        allow_nlu_correction: true
+
+  budget_review_reply:
+    type: text
+    mappings:
+      - type: from_entity
+        entity: simple_budget_review
+        conditions:
+          - active_flow: review_budget
       - type: from_llm
 
-  wants_budget_suggestion:
-    type: bool
+  replace_budget_reply:
+    type: text
     mappings:
       - type: from_llm
 
-  wants_budget_adjustment:
-    type: bool
-    mappings:
-      - type: from_llm
-
-  priority_category:
+  replace_budget_decision:
     type: categorical
-    values:
-      - social_activities
-      - unexpected_expenses
-      - savings
+    values: [replace, keep, retry]
     mappings:
-      - type: from_llm
+      - type: controlled
 
-  budget_confirmed:
-    type: bool
+  budget_question:
+    type: categorical
+    values: [monthly_income, rent, insurance, groceries, done, cancelled]
     mappings:
-      - type: from_llm
+      - type: controlled
+
+  review_phase:
+    type: categorical
+    values: [suggestion, review, adjust, split_adjust]
+    mappings:
+      - type: controlled
+
+  review_result:
+    type: categorical
+    values: [restart, save, suggest, adjust, cancel, retry]
+    mappings:
+      - type: controlled
+
+  saved_budget_snapshot:
+    type: any
+    mappings:
+      - type: controlled
 
   total_expenses:
     type: float
     mappings:
-      - type: custom
+      - type: controlled
 
   remaining_budget:
     type: float
     mappings:
-      - type: custom
+      - type: controlled
 
   social_activities:
     type: float
     mappings:
-      - type: custom
+      - type: controlled
 
   unexpected_expenses:
     type: float
     mappings:
-      - type: custom
+      - type: controlled
 
   savings:
     type: float
     mappings:
-      - type: custom
+      - type: controlled
 
   budget_saved:
     type: bool
     mappings:
-      - type: custom
+      - type: controlled
+
+  cancel_authorized:
+    type: bool
+    mappings:
+      - type: controlled
+
+  adjustment_redirect:
+    type: bool
+    mappings:
+      - type: controlled
+
+  budget_preferences:
+    type: any
+    mappings:
+      - type: controlled
+
+  budget_priority_order:
+    type: any
+    mappings:
+      - type: controlled
 
   budget_adjustment_request:
     type: text
     mappings:
-      - type: from_llm
+      - type: controlled
   budget_view_request:
     type: text
     mappings:
+      - type: from_entity
+        entity: simple_budget_view
+        conditions:
+          - active_flow: view_budget
       - type: from_llm
   budget_exists:
     type: bool
     mappings:
-      - type: custom
+      - type: controlled
 
   budget_stage:
     type: categorical
@@ -106,30 +211,33 @@ slots:
       - collecting
       - reviewing
     mappings:
-      - type: custom
+      - type: controlled
 
   budget_edit_outcome:
     type: categorical
     values:
       - restart
       - start
+      - open_review
+      - open_split
+      - adjust_start
     mappings:
-      - type: custom
+      - type: controlled
 
   fixed_social_activities:
     type: float
     mappings:
-      - type: custom
+      - type: controlled
 
   fixed_unexpected_expenses:
     type: float
     mappings:
-      - type: custom
+      - type: controlled
 
   fixed_savings:
     type: float
     mappings:
-      - type: custom
+      - type: controlled
 
 
 
@@ -139,22 +247,26 @@ responses:
         Hi! I'm My Piggybank. I'm here to make
         managing your money a little easier.
         I can help you create a monthly budget,
-        understand financial concepts, or figure
-        out how much you can comfortably spend.
+        review your expenses and adjust how you divide your
+        remaining money.
         You don't need to know any complicated
         financial terms, we can go through
         everything step by step.
+
+  utter_budget_draft_in_progress:
+    - text: "You're already working on a budget draft. You can finish and save it, or say 'cancel' to discard it before starting a new one."
+
+  utter_ask_replace_budget_reply:
+    - text: "You already have a saved budget. Do you want to create a new one? Your current budget will only be replaced if you save the new one. Say yes or no."
 
   utter_ask_help:
     - text: "What would you like help with?"
 
   utter_show_menu:
-    - text: >
-        With My Piggybank you can create a monthly
-        budget, record new expenses, inspect expenses,
-        change your budget, check affordability of
-        purchases, set a savings goal, request
-        saving tips and ask financial questions.
+    - text: >-
+        With My Piggybank you can create a monthly budget,
+        inspect your income and expenses, see your savings split,
+        and update your budget. More financial features are coming later.
   utter_piggy_scope:
     - text: >
         I can only help you with financial matters. I can't answer
@@ -171,7 +283,7 @@ responses:
         Got it. Your monthly income is €{monthly_income}.
 
   utter_ask_rent:
-    - text: "How much do you spend on things like rent, insurance, groceries, and other necessities? Let's start with rent."
+    - text: "How much do you personally pay in rent each month (euros)?"
 
   utter_budget_rent_received:
     - text: "Okay! Your monthly rent is €{rent}."
@@ -189,7 +301,13 @@ responses:
     - text: "So you spend about €{groceries} on groceries each month."
 
   utter_ask_edit_budget_field:
-    - text: "Which would you like to change: income, rent, insurance, or groceries?"
+    - text: "What would you like to change: income, rent, insurance, groceries, or your split?"
+
+  utter_invalid_edit_field:
+    - text: "I couldn't identify which part of the budget you want to change."
+
+  utter_negative_budget_amount:
+    - text: "Monthly amounts cannot be negative. Please enter zero or a positive amount in euros."
 
   utter_ask_edit_budget_amount:
     - text: "What is the new monthly amount for {edit_budget_field}, in euros?"
@@ -219,8 +337,8 @@ responses:
 
   utter_ask_wants_budget_adjustment:
     - text: >
-        Would you like to adjust these amounts depending on
-        what is most important to you?
+        Would you like to change this split? Say no to keep it,
+        or tell me what you would like to change.
 
   utter_ask_priority_category:
     - text: >
@@ -258,9 +376,9 @@ responses:
 
   utter_ask_budget_adjustment_request:
     - text: >
-        Would you like to keep this split or change it?
-        You can say “more for savings”, give exact amounts,
-        or ask me to suggest a change.
+        What would you like to change? You can say “more for savings”,
+        give exact amounts, ask for a different suggestion, or say
+        “keep this split” to continue.
 
   utter_free_chitchat_response:
     - text: >
@@ -280,12 +398,33 @@ responses:
         Your total expenses €{total_expenses} are more than your income (€{monthly_income}). Please provide a correct information. 
   utter_ask_budget_view_request:
     - text: >
-        Which part of your budget would you like to see? For example income, rent, insurance, groceries, your split, or the whole budget."  
+        Which part of your budget would you like to see? For example income, rent, insurance, groceries, your split, or the whole budget.
   utter_no_budget_to_view:
     - text: >
         You don't have a saved budget yet. Once you've created
         and confirmed your budget, you can look at any part of it.
+
+  utter_corrected_previous_input:
+    - text: "Got it! I've updated that information."
+
+  utter_ask_confirm_slot_correction:
+    - text: "Would you like me to make that change?"
+
+  utter_not_corrected_previous_input:
+    - text: "No problem, I'll keep the previous information."
+  utter_flow_cancelled_rasa:
+    - text: "No problem, I've stopped that task."
+  utter_flow_continue_interrupted:
+    - text: "Let's continue where we left off."
 actions:
+  - action_begin_budget
+  - action_check_replace_budget
+  - action_ask_budget_input
+  - action_store_budget_input
+  - action_ask_budget_review_reply
+  - action_interpret_review_reply
+  - action_discard_budget
+  - action_authorize_cancellation
   - action_calculate_budget
   - action_suggest_budget
   - action_adjust_budget
@@ -297,3 +436,8 @@ actions:
   - validate_all_expenses
   - action_view_budget
   - action_check_budget_saved
+  - action_prepare_budget_view
+  - action_prepare_budget_edit
+  - action_open_split_edit
+  - action_show_budget_summary
+  - action_show_budget_suggestion

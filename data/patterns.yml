@@ -3,8 +3,9 @@ flows:
     description: |
       Conversation repair flow for off-topic interactions
       that won't disrupt the main conversation.
-      Should not respond to greetings or anything else
-      for which a flow is defined.
+      Never use for greetings, requests for the menu or capabilities,
+      budget creation, editing, reading known budget amounts, or cancellation.
+      Start the appropriate flow for those requests instead.
     name: pattern chitchat
     steps:
       - action: utter_free_chitchat_response
@@ -21,8 +22,9 @@ flows:
     description: Handle completed conversation flows.
     name: pattern completed
     steps:
-      - action: action_listen
-  
+      - noop: true
+        next: END
+
   pattern_continue_interrupted:
     description: Resume the only paused flow, or ask which one to resume.
     steps:
@@ -51,3 +53,23 @@ flows:
       - id: cancel_interrupted_flows
         action: action_cancel_interrupted_flows
         next: END
+
+  pattern_cancel_flow:
+    description: Cancel the current task and restore the saved budget when abandoning a budget draft.
+    steps:
+      - action: action_authorize_cancellation
+        next:
+          - if: slots.cancel_authorized
+            then: cancel_confirmed
+          - else: END
+      - id: cancel_confirmed
+        action: action_cancel_flow
+        next:
+          - if: context.canceled_name is "create budget" or context.canceled_name is "review budget"
+            then:
+              - action: action_discard_budget
+              - action: utter_ask_help
+                next: END
+          - else:
+              - action: utter_flow_cancelled_rasa
+                next: END

@@ -2,8 +2,9 @@ import json
 import os
 import requests
 import logging
-from flask import Flask, send_from_directory, request, jsonify
-from flask_cors import CORS
+import time
+from uuid import uuid4
+from flask import Flask, send_from_directory, request, jsonify, session
 from requests.exceptions import RequestException, Timeout, ConnectionError
 
 # Setup logging
@@ -14,7 +15,15 @@ logger = logging.getLogger(__name__)
 # Initialize Flask app
 app = Flask(__name__, static_folder='frontend')
 
-CORS(app, resources={r"/*": {"origins": "*"}})
+# The frontend is served by this same Flask app. A signed, HttpOnly cookie
+# associates a browser with a server-generated Rasa sender ID.
+app.config.update(
+    SECRET_KEY=os.environ.get("FLASK_SECRET_KEY") or os.urandom(32),
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+    SESSION_COOKIE_SECURE=os.environ.get("SESSION_COOKIE_SECURE", "").lower() == "true",
+)
+
 
 # Default Rasa server URL
 DEFAULT_RASA_URL = 'http://localhost:5005/webhooks/rest/webhook'
@@ -42,30 +51,57 @@ def check_rasa():
         return jsonify({"status": "unavailable", "reason": str(e)}), 503
 
 
+@app.route('/api/conversation', methods=['POST'])
+def initialize_conversation():
+    fresh = "rasa_sender" not in session
+    if fresh:
+        session["rasa_sender"] = uuid4().hex
+    return jsonify({"fresh": fresh})
+
+
+@app.route('/api/conversation/reset', methods=['POST'])
+def reset_conversation():
+    # Rotate the ID rather than relying on a chat message to reset state.
+    # An old in-flight request can finish against only its old tracker.
+    session["rasa_sender"] = uuid4().hex
+    return jsonify({"reset": True})
+
+
 # Handle Rasa messages
 @app.route('/api/send_message', methods=['POST'])
 def send_message():
-    data = request.json
+    data = request.get_json(silent=True) or {}
     message = data.get('message')
     context = data.get('context', {})
+    if not isinstance(message, str) or not message.strip():
+        return jsonify({"error": "Please enter a message."}), 400
+    if not isinstance(context, dict):
+        context = {}
+    sender = session.get("rasa_sender")
+    if not sender:
+        return jsonify({"error": "Please initialize the conversation first."}), 409
 
     rasa_url = os.environ.get('RASA_URL', DEFAULT_RASA_URL)
     payload = {
-        "sender": "user",
+        "sender": sender,
         "message": message,
         "metadata": context
     }
 
+    started = time.monotonic()
     try:
-        response = requests.post(rasa_url, json=payload, timeout=30)
+        response = requests.post(rasa_url, json=payload, timeout=120)
         response.raise_for_status()
         data = response.json()
+        logger.info("Rasa turn completed in %.2fs; response items=%d", time.monotonic() - started, len(data))
+        if not data:
+            logger.warning("Rasa returned no response items.")
         return jsonify(process_rasa_response(data, context))
     except RequestException as e:
         error_message = f"Error communicating with Rasa server: {str(e)}"
         logger.error(error_message)
         return jsonify({
-            "error": error_message,
+            "error": "The assistant did not respond successfully.",
             "context": context,
             "messages": [{"text": "I'm sorry, I encountered an error processing your request. Please try again later."}]
         }), 500
