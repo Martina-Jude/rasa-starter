@@ -64,11 +64,10 @@ class BudgetViewRouterTests(unittest.TestCase):
         explicit = FakeMessage("can you tell me my rent?")
         adjustment = FakeMessage("add more for unexpected expenses")
         adjustment.data["intent"] = {"name": "other_budget_message", "confidence": 0.97}
-        before = dict(adjustment.data)
         output = ExplicitBudgetViewRouter().process([explicit, adjustment])
         self.assertEqual(explicit.get("intent"), {"name": "request_budget_view", "confidence": 1.0})
         self.assertEqual(explicit.get("intent_ranking"), [{"name": "request_budget_view", "confidence": 1.0}])
-        self.assertEqual(adjustment.data, before)
+        self.assertEqual(adjustment.get("intent")["name"], "request_budget_edit")
         self.assertEqual(output, [explicit, adjustment])
 
 

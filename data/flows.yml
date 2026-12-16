@@ -94,8 +94,15 @@ flows:
           Return one nonnegative decimal string, without currency symbols.
           Accept estimates, such as "about 380" or "240 max". If asked
           for income, sum distinct monthly sources without double counting.
-          If asked for an expense and the user says they pay nothing,
-          return "0". Recognize "I dont pay for insurance" and "I don't pay for insurance" as zero when insurance is asked. For "never mind", "nevermind", or "cancel", cancel the flow rather than treating it as a financial amount. Do not convert weekly/yearly or foreign amounts.
+          If asked for an expense and the user says they personally pay nothing,
+          return "0". Full coverage by a third party means zero personal payment,
+          including both active wording (someone pays the named expense) and
+          passive wording (the named expense is entirely covered by someone).
+          Never infer zero from partial, uncertain, conditional or historical
+          coverage. For an explicit cancellation,
+          including "cancel the changes", return "cancel" so the draft is
+          discarded safely; never treat it as a financial amount.
+          Do not convert weekly/yearly or foreign amounts.
           Return "negative" when the user enters a negative number,
           and "invalid" when the amount is ambiguous or otherwise invalid.
           A standalone amount always answers the latest question, even
@@ -141,6 +148,8 @@ flows:
             then: ask_current_edit
           - if: slots.budget_edit_outcome is "open_split"
             then: ask_split_edit
+          - if: slots.budget_edit_outcome is "adjusted"
+            then: review_after_adjustment
           - else: restart_budget_review
       - id: ask_current_edit
         set_slots:
@@ -155,6 +164,13 @@ flows:
           - budget_review_reply: null
           - budget_saved: false
           - review_phase: split_adjust
+        next: review_question
+      - id: review_after_adjustment
+        set_slots:
+          - budget_edit_outcome: null
+          - budget_review_reply: null
+          - budget_saved: false
+          - review_phase: review
         next: review_question
       - id: restart_budget_review
         set_slots:
@@ -192,6 +208,13 @@ flows:
           asked whether to suggest a split, return "yes" or "no".
           When asked whether the budget is correct, return "save" for
           yes, yeah, yep, yup, keep it, keep this split, looks good, it looks ok, that works, or save it.
+          Accept unqualified positive evaluations of the current budget or
+          amounts, including expressions of satisfaction, comfort or agreement.
+          Accept affirmative paraphrases and positive assessments joined to
+          an explicit keep/save request, even when the second clause omits its
+          repeated subject. Politeness alone is not consent.
+          Only interpret them as a final save when answering the final review
+          question, never as permission to apply an unresolved split adjustment.
           A short unfamiliar reply might be a typo. Never interpret it as
           cancellation; return invalid if uncertain.
           Return "change" for no or a request to change without details.
@@ -204,20 +227,54 @@ flows:
           Do not confirm a message with a condition, uncertainty or negation.
           For an ordered preference like "prioritize savings and then unexpected expenses",
           return rank:savings>unexpected_expenses. For "prioritize savings" return rank:savings.
+          For "unexpected expenses should be second", return rankpos:2:unexpected_expenses.
           For "keep social activities lowest", return social_activities=lowest.
-          Combine changes such as unexpected_expenses=more|social_activities=lowest.
+          Combine compatible changes using a pipe, e.g.
+          unexpected_expenses=more_small|social_activities=lowest.
           Allocation adjustment requests never start view_budget.
-          To change the allocation, return category=value with each
-          change separated by a pipe. Categories are social_activities,
-          unexpected_expenses, savings; values are exact decimal amounts,
-          more, or flexible. Examples: "I like to save, so more for that"
-          is savings=more; "I want more money for social activities" is
-          social_activities=more; "70 euros for savings" is savings=70;
+          Categories are social_activities, unexpected_expenses, savings.
+          Values: an exact decimal target amount, all, more, less, more_small,
+          less_small, more_tiny, less_tiny, more_large, less_large, or flexible.
+          For "put everything into savings", "all the remaining money goes
+          to savings", or "allocate 100% of my remaining budget to savings",
+          return savings=all. Apply this to any explicitly named allocation
+          category. "All" refers only to the money remaining after essential
+          expenses; do not invent a numeric amount or touch income or expenses.
+          For "increase savings by 50" return savings=more:50, not savings=50.
+          For "put 50 into savings" return savings=50.
+          For "move 20 from unexpected expenses to social activities" return
+          transfer:unexpected_expenses>social_activities:20.
+          For "a little more for social activities but not more than unexpected expenses"
+          return social_activities=more_small|below:social_activities>unexpected_expenses.
+          Do not treat the comparison category as a second target.
           "forget the fixed amount for savings" is savings=flexible.
-          "forget all fixed amounts" is release_all.
-          "forget the 200 euros for savings, just prioritize it above the rest"
-          is savings=flexible|rank:savings. "put exactly 200 euros into savings"
-          is savings=200. A request to change a named essential expense to zero
+          "forget all fixed amounts" is release_all; "forget my priorities" is reset_preferences.
+          Requests to undo or revert the most recent split adjustment (including
+          "wait, undo it", "undo that", "could you undo the last change", and
+          "go back one step") return undo in this active review. Do not start
+          edit_budget_amount or cancel the budget. Negated, hypothetical or
+          ambiguous mentions of undo are not instructions. "Reset my split"
+          is reset_split. These only affect the draft split.
+          If asked whether to apply a proposed adjustment, yes or no answers
+          that question and must not save or cancel the whole budget.
+          Refusals to change a fixed amount or instructions to retain the
+          current split unchanged decline only the pending adjustment, even
+          when both refusal clauses appear in the same reply. Return "no".
+          If they propose a different adjustment, interpret that request
+          instead of treating it as permission or refusal.
+          If asked which category can change, return the category name.
+          If asked permission to change a single fixed amount, interpret
+          "yes you may change the amount", "sure, change it", "okay sure",
+          "yeah, go ahead" and similar affirmative permission as "yes",
+          not as a new budget edit or save. When a whole-budget allocation
+          is proposed, its other categories are already zero; naming one
+          of those to reduce does not constitute approval of the whole proposal.
+          Wait for clear approval or a different adjustment.
+          A clear request to discard the current draft or changes, including
+          "actually, cancel the changes", returns "cancel". Never start an
+          edit flow for cancellation. "Looks good but don't save it yet"
+          or "don't save this" leaves the draft unchanged; it is not permission
+          to save or discard. A request to change a named essential expense
           starts edit_budget_amount, not a split adjustment.
           Return "invalid" if unclear. For an explicit edit to income,
           rent, insurance or groceries, leave this slot empty and start
@@ -271,7 +328,9 @@ flows:
       600 euros" starts this flow with field rent and amount 600.
       If the user names a field without a new amount, ask for the amount.
       A bare number answers the current question, never a request to
-      start this flow or correct an earlier field. Only start this flow
+      start this flow or correct an earlier field. Never start this flow
+      for a request to cancel or discard changes, or to defer saving.
+      Only start this flow
       for an explicit request to change a named budget field, or an
       explicit request to edit the budget without naming a field yet.
       Also start for an explicit request to change a saved budget or its
@@ -302,6 +361,8 @@ flows:
           - else: collect_edit_field
       - id: adjust_saved
         action: action_adjust_budget
+      - set_slots:
+          - budget_edit_outcome: adjusted
         next: open_review
       - id: collect_edit_field
         collect: edit_budget_field

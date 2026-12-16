@@ -96,12 +96,12 @@ test_cases:
           - savings: 75.0
       - user: more for savings
       - slot_was_set:
-          - savings: 105.0
+          - savings: 90.0
       - user: and also add more for unexpected expenses
       - slot_was_set:
-          - social_activities: 74.0
-          - unexpected_expenses: 121.0
-          - savings: 105.0
+          - social_activities: 97.0
+          - unexpected_expenses: 113.0
+          - savings: 90.0
       - user: prioritize savings and then unexpected expenses
       - slot_was_set:
           - social_activities: 60.0
@@ -334,3 +334,309 @@ test_cases:
       - bot: Your monthly income is €1,800.00.
       - user: show rent
       - bot: Your rent is €500.00.
+  - test_case: split ranking small changes fixed money contextual donor and undo
+    steps:
+      - user: create budget
+      - utter: utter_ask_monthly_income
+      - user: "1500"
+      - user: "450"
+      - user: "0"
+      - user: "0"
+      - utter: utter_ask_wants_budget_suggestion
+      - user: "yes"
+      - user: prioritize savings please
+      - slot_was_set:
+          - savings: 472.5
+      - user: and prioritize unexpected expenses on the 2nd place
+      - slot_was_set:
+          - savings: 472.5
+          - unexpected_expenses: 367.5
+          - social_activities: 210.0
+      - user: put exactly 400 euros into savings
+      - slot_was_set:
+          - savings: 400.0
+          - fixed_savings: 400.0
+      - user: add more for unexpected expenses
+      - slot_was_set:
+          - unexpected_expenses: 452.49
+          - savings: 400.0
+      - user: a little more for social activities, it's too little
+      - slot_was_set:
+          - social_activities: 218.51
+          - savings: 400.0
+      - user: change social activities to 500
+      - bot: Apply this proposed split? You can also name a category to reduce.
+      - user: reduce unexpected expenses
+      - slot_was_set:
+          - social_activities: 500.0
+          - unexpected_expenses: 150.0
+          - savings: 400.0
+      - user: no, dont save this shit
+      - bot: No problem. Nothing has been saved. Your draft is unchanged.
+      - user: forget the fixed amount for everything and put more in social activities
+      - slot_was_set:
+          - fixed_savings: null
+          - fixed_social_activities: null
+      - user: undo that
+      - slot_was_set:
+          - social_activities: 500.0
+          - unexpected_expenses: 150.0
+          - savings: 400.0
+          - fixed_savings: 400.0
+      - user: keep it
+      - utter: utter_budget_saved
+      - user: show my split
+      - bot: |-
+          Here's your budget:
+          - Social activities: €500.00
+          - Unexpected expenses: €150.00
+          - Savings: €400.00
+  - test_case: direct adjustment of saved split retains pending confirmation and cancellation
+    steps:
+      - user: create budget
+      - utter: utter_ask_monthly_income
+      - user: "1500"
+      - user: "450"
+      - user: "0"
+      - user: "0"
+      - utter: utter_ask_wants_budget_suggestion
+      - user: "yes"
+      - user: prioritize savings and then unexpected expenses
+      - user: put exactly 400 euros into savings
+      - slot_was_set:
+          - fixed_savings: 400.0
+      - user: save it
+      - utter: utter_budget_saved
+      - user: change social activities to 500
+      - bot: Apply this proposed split? You can also name a category to reduce.
+      - user: "yes"
+      - slot_was_set:
+          - social_activities: 500.0
+          - unexpected_expenses: 150.0
+          - savings: 400.0
+      - bot: Would you like to save this budget, or change something first?
+      - user: cancel
+      - user: show my split
+      - bot: |-
+          Here's your budget:
+          - Social activities: €250.01
+          - Unexpected expenses: €399.99
+          - Savings: €400.00
+  - test_case: permission to revise a named fixed donor resumes transfer instead of opening a new edit
+    steps:
+      - user: create budget
+      - utter: utter_ask_monthly_income
+      - user: "1500"
+      - user: "450"
+      - utter: utter_ask_insurance
+      - user: My parents pay for my insurance
+      - slot_was_set:
+          - insurance: "0"
+      - utter: utter_ask_groceries
+      - user: "0"
+      - utter: utter_ask_wants_budget_suggestion
+      - user: "yes"
+      - user: put exactly 400 euros into savings
+      - user: change social activities to 500
+      - slot_was_set:
+          - fixed_social_activities: 500.0
+          - fixed_savings: 400.0
+      - user: save it
+      - utter: utter_budget_saved
+      - user: i want to change the split
+      - bot: How would you like to change your split between social activities, unexpected expenses and savings?
+      - user: prioritize social activities first and savings second
+      - user: add more to savings from social activities
+      - bot: May I change the fixed amount for social activities to make this adjustment?
+      - user: No, leave it as it is
+      - slot_was_set:
+          - pending_split_change: null
+      - bot: No problem. Your split is unchanged.
+      - bot: Would you like to save this budget, or change something first?
+      - user: add more to savings from social activities
+      - bot: May I change the fixed amount for social activities to make this adjustment?
+      - user: yes you may change the amount
+      - slot_was_set:
+          - social_activities: 447.5
+          - unexpected_expenses: 150.0
+          - savings: 452.5
+          - fixed_social_activities: 447.5
+          - fixed_savings: 452.5
+      - bot: Would you like to save this budget, or change something first?
+      - user: sure keep it
+      - utter: utter_budget_saved
+      - user: show me my whole budget
+      - bot: |-
+          Here's your budget:
+          - Monthly income: €1,500.00
+          - Rent: €450.00
+          - Insurance: €0.00
+          - Groceries: €0.00
+          - Total expenses: €450.00
+          - Remaining budget: €1,050.00
+          - Social activities: €447.50
+          - Unexpected expenses: €150.00
+          - Savings: €452.50
+      - user: Change my income to 1800
+      - slot_was_set:
+          - monthly_income: "1800"
+          - remaining_budget: 1350.0
+      - bot: Would you like to save this budget, or change something first?
+      - user: Looks good but don't save it yet
+      - bot: No problem. Nothing has been saved. Your draft is unchanged.
+      - bot: Would you like to save this budget, or change something first?
+      - user: tes
+      - bot: Did you mean yes? Nothing has changed.
+      - user: Actually, cancel the changes
+      - bot: I've discarded your changes and kept your last saved budget.
+      - slot_was_set:
+          - monthly_income: "1500"
+          - remaining_budget: 1050.0
+          - social_activities: 447.5
+          - unexpected_expenses: 150.0
+          - savings: 452.5
+          - budget_saved: true
+      - utter: utter_ask_help
+      - user: Show me my income
+      - bot: Your monthly income is €1,500.00.
+  - test_case: whole remaining budget allocation combines fixed amount and ranking conflicts
+    steps:
+      - user: create budget
+      - utter: utter_ask_monthly_income
+      - user: "1500"
+      - user: "450"
+      - user: "0"
+      - user: "0"
+      - user: "yes"
+      - user: put exactly 400 euros into savings
+      - user: put 500 euros into social activities
+      - user: prioritize social activities first and savings second
+      - user: sure keep it
+      - utter: utter_budget_saved
+      - user: i want to change my split
+      - user: add more to savings from social activities
+      - bot: May I change the fixed amount for social activities to make this adjustment?
+      - user: Okay sure
+      - slot_was_set:
+          - social_activities: 447.5
+          - unexpected_expenses: 150.0
+          - savings: 452.5
+      - bot: Would you like to save this budget, or change something first?
+      - user: Wait, undo it
+      - slot_was_set:
+          - social_activities: 500.0
+          - unexpected_expenses: 150.0
+          - savings: 400.0
+          - fixed_social_activities: 500.0
+          - fixed_savings: 400.0
+      - bot: |-
+          Here's your previous split:
+          - Social activities: €500.00
+          - Unexpected expenses: €150.00
+          - Savings: €400.00
+      - user: add more to savings from social activities
+      - bot: May I change the fixed amount for social activities to make this adjustment?
+      - user: Yeah, go ahead
+      - slot_was_set:
+          - social_activities: 447.5
+          - savings: 452.5
+      - user: save it
+      - utter: utter_budget_saved
+      - user: i want to change my split
+      - user: put everything into savings
+      - bot: Apply this proposed split?
+      - user: reduce social activities
+      - bot: The proposed split already puts €0.00 toward social activities. Putting all remaining money toward savings leaves both other categories at zero.
+      - bot: Apply this proposed split?
+      - user: absolutely not
+      - bot: No problem. Your split is unchanged.
+      - user: put all the remaining budget into savings
+      - bot: Apply this proposed split?
+      - user: Yeah, go ahead
+      - slot_was_set:
+          - social_activities: 0.0
+          - unexpected_expenses: 0.0
+          - savings: 1050.0
+          - pending_split_change: null
+      - bot: Would you like to save this budget, or change something first?
+      - user: sure keep it
+      - utter: utter_budget_saved
+      - user: show me my whole budget
+      - bot: |-
+          Here's your budget:
+          - Monthly income: €1,500.00
+          - Rent: €450.00
+          - Insurance: €0.00
+          - Groceries: €0.00
+          - Total expenses: €450.00
+          - Remaining budget: €1,050.00
+          - Social activities: €0.00
+          - Unexpected expenses: €0.00
+          - Savings: €1,050.00
+  - test_case: zero personal insurance in both voices and natural final confirmation
+    steps:
+      - user: create budget
+      - utter: utter_ask_monthly_income
+      - user: "1500"
+      - user: "450"
+      - utter: utter_ask_insurance
+      - user: I don't personally pay anything for insurance
+      - slot_was_set:
+          - insurance: "0"
+      - utter: utter_ask_groceries
+      - user: "0"
+      - utter: utter_ask_wants_budget_suggestion
+      - user: "yes"
+      - user: This works for me, thanks
+      - slot_was_set:
+          - budget_saved: true
+      - utter: utter_budget_saved
+      - user: create budget
+      - utter: utter_ask_replace_budget_reply
+      - user: "yes"
+      - utter: utter_ask_monthly_income
+      - user: "1500"
+      - user: "450"
+      - utter: utter_ask_insurance
+      - user: Insurance is entirely covered by my family
+      - slot_was_set:
+          - insurance: "0"
+      - utter: utter_ask_groceries
+      - user: "0"
+      - user: "yes"
+      - user: I'm comfortable with those amounts and would like to save the plan
+      - slot_was_set:
+          - budget_saved: true
+      - utter: utter_budget_saved
+  - test_case: compound refusal preserves the entire saved allocation draft
+    steps:
+      - user: create budget
+      - utter: utter_ask_monthly_income
+      - user: "1500"
+      - user: "450"
+      - user: "0"
+      - user: "0"
+      - user: "yes"
+      - user: put exactly 400 euros into savings
+      - user: put 500 euros into social activities
+      - user: prioritize social activities first and savings second
+      - user: sure keep it
+      - utter: utter_budget_saved
+      - user: change my split
+      - user: add more to savings from social activities
+      - bot: May I change the fixed amount for social activities to make this adjustment?
+      - user: Don't touch the fixed amount; leave the split unchanged
+      - slot_was_set:
+          - pending_split_change: null
+      - bot: No problem. Your split is unchanged.
+      - bot: Would you like to save this budget, or change something first?
+      - user: show me my split
+      - bot: |-
+          Here's your budget:
+          - Social activities: €500.00
+          - Unexpected expenses: €150.00
+          - Savings: €400.00
+      - user: That's exactly what I wanted, keep the budget as it is
+      - slot_was_set:
+          - budget_saved: true
+      - utter: utter_budget_saved

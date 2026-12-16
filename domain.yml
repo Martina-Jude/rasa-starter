@@ -103,6 +103,7 @@ slots:
         conditions:
           - active_flow: review_budget
       - type: from_llm
+        allow_nlu_correction: true
 
   replace_budget_reply:
     type: text
@@ -188,6 +189,21 @@ slots:
     mappings:
       - type: controlled
 
+  pending_split_change:
+    type: any
+    mappings:
+      - type: controlled
+
+  split_history:
+    type: any
+    mappings:
+      - type: controlled
+
+  split_context_target:
+    type: text
+    mappings:
+      - type: controlled
+
   budget_adjustment_request:
     type: text
     mappings:
@@ -221,6 +237,7 @@ slots:
       - open_review
       - open_split
       - adjust_start
+      - adjusted
     mappings:
       - type: controlled
 

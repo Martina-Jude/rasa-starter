@@ -1,20 +1,27 @@
 import re
 from decimal import Decimal
-from itertools import permutations
 from typing import List, Optional
 from rasa_sdk import Action
 from rasa_sdk.events import SlotSet
 from piggybank_nlu.budget_rules import (
-    confirmation, zero_edit, generic_edit, explicit_split_request,
+    confirmation, save_confirmation, zero_edit, generic_edit, explicit_split_request,
     FOREIGN_OR_PERIOD, create_budget_request, allocation_setup_request,
     affirmative_reply, possible_confirmation_typo, bare_zero_reply,
-    parse_base_edit, generic_split_edit, negative_amount_reply, standalone_amount,
+    parse_base_edit, generic_split_edit, negative_amount_reply, standalone_amount, explicit_cancel,
 )
 
 
+from actions.split_allocator import (
+    CATEGORIES, DEFAULT_WEIGHTS, SplitConflict, split_by_weight,
+    rank_satisfied, ranked_allocation, adjust_with_preferences,
+    valid_adjustment_request, fit_rank, request_targets,
+)
+from piggybank_nlu.split_rules import (
+    split_request, category_reply, decline_save, contextual_split_reply, permission_reply,
+    decline_pending_change, named_categories,
+)
+
 BUDGET_FIELDS = ("monthly_income", "rent", "insurance", "groceries")
-CATEGORIES = ("social_activities", "unexpected_expenses", "savings")
-DEFAULT_WEIGHTS = dict(zip(CATEGORIES, (40, 35, 25)))
 AMOUNT_PATTERN = re.compile(r"[0-9]+(?:\.[0-9]{1,2})?")
 
 VIEW_ITEMS = {
@@ -59,89 +66,8 @@ def budget_totals(amounts):
     return expenses, remaining
 
 
-def split_by_weight(total, weights):
-    weight_total = sum(weights.values())
-    if weight_total == 0:
-        weights = dict.fromkeys(weights, 1)
-        weight_total = len(weights)
-
-    split = {
-        category: total * weight // weight_total
-        for category, weight in weights.items()
-    }
-    last_category = next(reversed(split))
-    split[last_category] += total - sum(split.values())
-    return split
-
-
 def split_events(split):
     return [SlotSet(category, split[category] / 100) for category in CATEGORIES]
-
-
-def adjust_allocations(total, current, request, previous_fixed, max_increment=None):
-
-    fixed = previous_fixed.copy()
-    increase = []
-    seen = set()
-
-    for item in request.split("|"):
-        category, _, value = item.partition("=")
-        category, value = category.strip(), value.strip()
-
-        if category not in CATEGORIES or category in seen:
-            raise ValueError("Please name each category you want to change once.")
-
-        seen.add(category)
-
-        if value == "more":
-            fixed.pop(category, None)
-            increase.append(category)
-        elif value == "flexible":
-            fixed.pop(category, None)
-        elif valid_amount(value):
-            fixed[category] = to_cents(value)
-        else:
-            raise ValueError(
-                "Give an exact amount, ask for more, or say which amount can change."
-            )
-
-    flexible = [
-        category for category in CATEGORIES
-        if category not in fixed and category not in increase
-    ]
-    available = total - sum(fixed.values()) - sum(current[key] for key in increase)
-
-    if available < len(increase):
-        if fixed:
-            raise ValueError(
-                "There isn't enough room for that change with the current exact "
-                "amounts. You can tell me which amount I can change, for example "
-                "'forget the fixed amount for savings and put more toward social activities.'"
-            )
-        raise ValueError(
-            "There isn't enough money left for those changes. Try a smaller amount."
-        )
-
-    updated = fixed.copy()
-
-    if increase:
-        extra = available
-        if flexible:
-            extra = min(extra, (max_increment if max_increment is not None else max(1, total // 10)) * len(increase))
-
-        increment, leftover = divmod(extra, len(increase))
-        for index, category in enumerate(increase):
-            updated[category] = current[category] + increment + (index < leftover)
-        available -= extra
-
-    if flexible:
-        updated.update(
-            split_by_weight(available, {category: current[category] for category in flexible})
-        )
-    elif available:
-        raise ValueError(f"The three amounts need to add up to {euros(total)}.")
-
-    return updated, fixed
 
 
 # Only Python actions write financial amounts. The transient input slot
@@ -162,17 +88,6 @@ SNAPSHOT_FIELDS = (*BUDGET_FIELDS, "total_expenses", "remaining_budget",
                    *CATEGORIES, *(f"fixed_{key}" for key in CATEGORIES), "budget_preferences", "budget_priority_order")
 
 
-CANCEL_REPLIES = {"cancel", "never mind", "nevermind", "forget it", "stop", "cancel this budget",
-                  "discard this budget", "discard my draft", "cancel budget", "stop creating this budget",
-                  "i want to cancel", "please cancel", "cancel please", "let's cancel",
-                  "discard my budget draft", "forget this budget", "cancel the budget",
-                  "cancel my budget", "cancel the draft", "cancel this draft",
-                  "cancel my draft", "cancel the current budget", "please cancel the budget"}
-
-
-def explicit_cancel(text):
-    # A model prediction never authorizes erasing a draft.
-    return normalize_review(text) in CANCEL_REPLIES
 ZERO_PATTERN = re.compile(r"(?:zero|nothing|no cost|(?:i )?(?:do not|don'?t) pay(?: (?:anything|for))?(?: for)?(?: (?:my )?(rent|insurance|groceries))?)", re.I)
 
 
@@ -250,6 +165,7 @@ class ActionBeginBudget(Action):
             SlotSet("review_result", None),
             SlotSet("review_phase", None),
             SlotSet("budget_exists", False),
+            *split_context_reset(),
         ]
 
 
@@ -314,6 +230,22 @@ class ActionAskBudgetReviewReply(Action):
 
     def run(self, dispatcher, tracker, domain):
         phase = tracker.get_slot("review_phase")
+        pending = tracker.get_slot("pending_split_change")
+        if isinstance(pending, dict):
+            if pending.get("kind") == "rank":
+                if pending.get("whole_target"):
+                    dispatcher.utter_message(text="Apply this proposed split?")
+                else:
+                    dispatcher.utter_message(text="Apply this proposed split? You can also name a category to reduce.")
+            else:
+                eligible = pending.get("eligible", [])
+                if len(eligible) == 1:
+                    category = eligible[0].replace("_", " ")
+                    dispatcher.utter_message(text=f"May I change the fixed amount for {category} to make this adjustment?")
+                else:
+                    options = ", ".join(key.replace("_", " ") for key in eligible)
+                    dispatcher.utter_message(text=f"Which fixed amount may I change: {options}? You can also say no.")
+            return []
         if phase == "suggestion":
             dispatcher.utter_message(response="utter_ask_wants_budget_suggestion")
         elif phase == "split_adjust":
@@ -338,9 +270,11 @@ class ActionInterpretReviewReply(Action):
         return "action_interpret_review_reply"
 
     def run(self, dispatcher, tracker, domain):
-        def result(value, phase=None, request=None):
+        def result(value, phase=None, request=None, clear_pending=False):
             events = [SlotSet("review_result", value), SlotSet("budget_review_reply", None),
                       SlotSet("budget_adjustment_request", request)]
+            if clear_pending:
+                events.append(SlotSet("pending_split_change", None))
             if phase:
                 events.append(SlotSet("review_phase", phase))
             return events
@@ -364,14 +298,20 @@ class ActionInterpretReviewReply(Action):
             return result("retry", phase)
         if allocation_setup_request(latest) and remaining is not None and remaining > 0 and not all(tracker.get_slot(key) is not None for key in CATEGORIES):
             return result("suggest", "review")
-        recognized_confirmation = latest in KEEP_REPLIES or confirmation(latest) or affirmative_reply(latest)
-        if recognized_confirmation:
-            raw = "yes" if affirmative_reply(latest) or (phase == "suggestion" and confirmation(latest)) else ("save" if confirmation(latest) else latest)
+        explicit_save = save_confirmation(latest)
+        positive = confirmation(latest) or affirmative_reply(latest)
+        recognized_confirmation = explicit_save or positive or latest in KEEP_REPLIES
+        if explicit_save:
+            raw = "save"
+        elif positive:
+            raw = "yes" if phase == "suggestion" or affirmative_reply(latest) else "save"
+        elif recognized_confirmation:
+            raw = latest
         elif latest in NO_REPLIES or latest in {"suggest", "cancel"}:
             raw = latest
-        if latest in {"don't save it yet", "do not save it yet", "not ready to save yet", "i'm not sure", "im not sure"}:
-            dispatcher.utter_message(text="No problem. Your draft is unchanged. We can keep reviewing it.")
-            return result("retry", phase)
+        if decline_save(latest) or latest in {"i'm not sure", "im not sure"}:
+            dispatcher.utter_message(text="No problem. Nothing has been saved. Your draft is unchanged.")
+            return result("retry", "review" if phase != "suggestion" else phase, clear_pending=True)
         if explicit_cancel(latest):
             return result("cancel")
         if possible_confirmation_typo(latest):
@@ -381,10 +321,68 @@ class ActionInterpretReviewReply(Action):
         if zero_field and tracker.get_slot(zero_field) is not None:
             dispatcher.utter_message(text=f"OK, I changed your monthly {zero_field} to €0.00.")
             return result("restart") + [SlotSet(zero_field, "0")]
-        direct_adjustment = direct_adjustment_request(latest)
+        pending = tracker.get_slot("pending_split_change")
+        direct_adjustment = split_request(latest, tracker.get_slot("split_context_target"))
+        if isinstance(pending, dict):
+            # A confirmation here applies only the pending allocation, never saves.
+            # A CALM-normalized refusal can dismiss a proposal safely, but
+            # never override a recognizable new adjustment or confirmation.
+            understood_refusal = (raw == "no" and latest and not recognized_confirmation
+                                  and not direct_adjustment and not parse_base_edit(latest))
+            if latest in NO_REPLIES or decline_pending_change(latest) or understood_refusal:
+                dispatcher.utter_message(text="No problem. Your split is unchanged.")
+                return result("retry", "review", clear_pending=True)
+            # A request to keep/save the current budget is not permission
+            # to override a fixed amount or an earlier priority order.
+            if explicit_save:
+                return result("retry", "review")
+            eligible = pending.get("eligible", [])
+            # Reuse the same compositional affirmation rule as final
+            # review. The explicit-save guard above keeps the meanings
+            # distinct while a proposed adjustment is pending.
+            permission = permission_reply(latest) or positive or latest in {
+                "yes please", "sure", "go ahead", "yes go ahead", "yes, go ahead",
+                "sure go ahead", "okay go ahead", "ok go ahead", "of course",
+                "apply it", "apply the change",
+            }
+            if pending.get("kind") == "release" and permission:
+                if len(eligible) == 1:
+                    # Explicit consent to the single named amount, not a save
+                    # or authorization to change every fixed category.
+                    return result("adjust", "review", "accept_release")
+                return result("retry", "review")
+            if recognized_confirmation or permission:
+                if pending.get("kind") == "rank" and latest not in {"keep", "keep it", "save", "save it", "save my budget"}:
+                    return result("adjust", "review", "accept_pending")
+                # The review ask action supplies the relevant question.
+                return result("retry", "review")
+            donor = category_reply(latest)
+            if pending.get("kind") == "release" and donor in eligible:
+                if len(eligible) == 1:
+                    return result("adjust", "review", "accept_release")
+                command = donor + "=flexible|" + pending["request"]
+                if valid_adjustment_request(command):
+                    return result("adjust", "review", command, clear_pending=True)
+            if pending.get("kind") == "rank" and donor and direct_adjustment == donor + "=less":
+                if pending.get("whole_target") and donor != pending["whole_target"]:
+                    category = donor.replace("_", " ")
+                    target = pending["whole_target"].replace("_", " ")
+                    dispatcher.utter_message(text=f"The proposed split already puts €0.00 toward {category}. Putting all remaining money toward {target} leaves both other categories at zero.")
+                    return result("retry", "review")
+                command = pending["request"] + "|from:" + donor
+                if valid_adjustment_request(command):
+                    # Retain the pending proposal until the action applies it,
+                    # so the already-explained priority conflict isn't repeated.
+                    return result("adjust", "review", command)
+            if not direct_adjustment and not valid_adjustment_request(raw):
+                dispatcher.utter_message(text="I kept your current split. Please answer the question or describe a new adjustment.")
+                return result("retry", "review")
+        if permission_reply(latest) and not isinstance(pending, dict):
+            dispatcher.utter_message(text="There is no pending adjustment. Tell me which amount you'd like to change.")
+            return result("retry", phase)
         if direct_adjustment:
             raw = direct_adjustment
-        elif raw in CANCEL_REPLIES:
+        elif explicit_cancel(raw):
             dispatcher.utter_message(text="I didn't catch your reply. Nothing has changed. Please confirm or tell me what you would like to do.")
             return result("retry", phase)
 
@@ -420,13 +418,34 @@ class ActionInterpretReviewReply(Action):
         if direct:
             raw = direct.group(1).replace(" ", "_") + "=more"
         if valid_adjustment_request(raw):
+            if not direct_adjustment:
+                # CALM may normalize natural paraphrases, but a reset or a
+                # lock release must have clear evidence in the user's words.
+                reset_cue = bool(re.search(r"\b(?:reset|forget|remove|clear|release|unlock|undo|revert|flexible|go back)\b", latest))
+                needs_reset_cue = any(part in {"undo", "reset_split", "reset_preferences", "release_all"} or part.endswith("=flexible")
+                                      for part in raw.split("|"))
+                # Undo changes several fields at once. A model-generated
+                # undo token alone is not consent to revert the draft.
+                blocked = raw == "undo" or re.search(r"\b(?:what if|instead of|don't|dont|do not|never)\b", latest)
+                comparison = re.search(r"\b(?:not more than|no more than|less than|not higher than)\b", latest)
+                interpreted_whole = [part.split("=", 1)[0] for part in raw.split("|") if part.endswith("=all")]
+                if interpreted_whole and (
+                    not re.search(r"\b(?:all|everything|entire|whole)\b|100\s*%", latest)
+                    or named_categories(latest) != interpreted_whole
+                    or not re.search(r"\b(?:put|allocate|move|transfer|go|goes|assign|direct|send|give|add|get|receive|devote|dedicate|set)\b", latest)
+                    or re.search(r"\b(?:what|how|show|from|except|unless|but|not|if|income|salary|rent|insurance|groceries|keep)\b", latest)
+                ):
+                    blocked = True
+                if blocked or (needs_reset_cue and not reset_cue) or (comparison and "|below:" not in raw):
+                    dispatcher.utter_message(text="I couldn't safely interpret that change. Nothing has changed; please clarify the amount or preference.")
+                    return result("retry", phase)
             if FOREIGN_OR_PERIOD.search(latest):
                 dispatcher.utter_message(text="Please specify monthly amounts in euros.")
                 return result("retry", phase)
             if remaining is None or remaining <= 0:
                 dispatcher.utter_message(text="There's no remaining money to divide. You can correct an income or expense, or save the budget as it is.")
                 return result("retry", "adjust")
-            return result("adjust", "review", raw)
+            return result("adjust", "review", raw, clear_pending=True)
 
         dispatcher.utter_message(text="I didn't quite understand. Nothing has changed.")
         return result("retry", phase)
@@ -438,6 +457,13 @@ class ActionAuthorizeCancellation(Action):
 
     def run(self, dispatcher, tracker, domain):
         allowed = explicit_cancel(tracker.latest_message.get("text"))
+        if not allowed and isinstance(tracker.get_slot("pending_split_change"), dict) and decline_pending_change(tracker.latest_message.get("text")):
+            dispatcher.utter_message(text="No problem. Your split is unchanged.")
+            return [SlotSet("cancel_authorized", False), SlotSet("pending_split_change", None),
+                    SlotSet("review_phase", "review"), SlotSet("budget_adjustment_request", None)]
+        if not allowed and decline_save(tracker.latest_message.get("text")):
+            dispatcher.utter_message(text="Nothing has been saved. Your draft is unchanged.")
+            return [SlotSet("cancel_authorized", False), SlotSet("pending_split_change", None)]
         if not allowed:
             if tracker.get_slot("budget_stage") == "reviewing":
                 if possible_confirmation_typo(tracker.latest_message.get("text")):
@@ -446,7 +472,17 @@ class ActionAuthorizeCancellation(Action):
                     dispatcher.utter_message(text="I didn't catch your reply. Nothing has changed. Please confirm or tell me what you would like to do.")
             else:
                 dispatcher.utter_message(text="I didn't catch your reply. Your information is unchanged. Please tell me what you would like to do.")
-        return [SlotSet("cancel_authorized", allowed)]
+        events = [SlotSet("cancel_authorized", allowed)]
+        # If CALM cancels an interrupted edit/view instead of the parent
+        # budget, explicitly carry a request to discard the whole draft
+        # back to the parent's collect step. Plain "cancel" may instead
+        # mean cancel only the current subtask.
+        if allowed and re.search(r"\b(?:draft|changes?|edits?|budget)\b", normalize_review(tracker.latest_message.get("text"))):
+            if tracker.get_slot("budget_stage") == "reviewing":
+                events.append(SlotSet("budget_review_reply", "cancel"))
+            elif tracker.get_slot("budget_stage") == "collecting":
+                events.append(SlotSet("budget_input", "cancel"))
+        return events
 
 
 class ActionDiscardBudget(Action):
@@ -464,7 +500,7 @@ class ActionDiscardBudget(Action):
                 SlotSet("budget_question", None), SlotSet("review_phase", None),
                 SlotSet("budget_input", None), SlotSet("budget_review_reply", None),
                 SlotSet("budget_edit_outcome", None), SlotSet("budget_adjustment_request", None),
-                SlotSet("review_result", None), SlotSet("budget_exists", bool(saved))]
+                SlotSet("review_result", None), SlotSet("budget_exists", bool(saved)), *split_context_reset()]
 
 
 class ActionCalculateBudget(Action):
@@ -495,7 +531,7 @@ class ActionCalculateBudget(Action):
             )
 
         events = [SlotSet("total_expenses", expenses / 100),
-                  SlotSet("remaining_budget", remaining / 100), SlotSet("budget_saved", False)]
+                  SlotSet("remaining_budget", remaining / 100), SlotSet("budget_saved", False), *split_context_reset()]
         prior = {key: tracker.get_slot(key) for key in CATEGORIES}
         fixed = {key: to_cents(tracker.get_slot(f"fixed_{key}")) for key in CATEGORIES
                  if tracker.get_slot(f"fixed_{key}") is not None}
@@ -508,12 +544,13 @@ class ActionCalculateBudget(Action):
                     updated.update(split_by_weight(available, {key: to_cents(prior[key]) for key in flexible}))
                 order = read_preferences(tracker, "budget_priority_order")
                 if order and not rank_satisfied(updated, order):
-                    try:
-                        updated = ranked_allocation(remaining, order, fixed, {key: to_cents(prior[key]) for key in CATEGORIES})
-                    except ValueError:
-                        dispatcher.utter_message(text="Your exact allocations and the smaller or larger available budget no longer fit your chosen priority order. I kept the exact amounts; please review the split.")
-                dispatcher.utter_message(text="I've recalculated your split while keeping your exact priorities where possible: " +
-                    ", ".join(f"{euros(updated[key])} for {key.replace('_', ' ')}" for key in CATEGORIES) + ".")
+                    adjusted = fit_rank(remaining, updated, fixed, order)
+                    if adjusted is not None:
+                        updated = adjusted
+                    else:
+                        dispatcher.utter_message(text="Your fixed amounts no longer fit the previous ranking. I kept the exact amounts; please review the split.")
+                        events.append(SlotSet("budget_priority_order", None))
+                dispatcher.utter_message(text="Here's your updated split:\n" + split_description(updated))
                 return events + split_events(updated) + [SlotSet("review_phase", "review")]
         if fixed:
             dispatcher.utter_message(text="Your previous exact allocations no longer fit the new budget. We'll need to choose a new split.")
@@ -581,7 +618,32 @@ class ActionSuggestBudget(Action):
         if remaining is None or remaining <= 0:
             return []
 
-        return split_events(split_by_weight(to_cents(remaining), DEFAULT_WEIGHTS)) + [SlotSet("budget_preferences", None), SlotSet("budget_priority_order", None)]
+        return split_events(split_by_weight(to_cents(remaining), DEFAULT_WEIGHTS)) + [
+            SlotSet("budget_preferences", None), SlotSet("budget_priority_order", None),
+            *[SlotSet(f"fixed_{key}", None) for key in CATEGORIES], *split_context_reset()]
+
+
+def split_context_reset():
+    return [SlotSet("pending_split_change", None), SlotSet("split_history", None),
+            SlotSet("split_context_target", None)]
+
+
+def split_state(total, current, fixed, preferred, order):
+    return {"total": total, "current": dict(current), "fixed": dict(fixed),
+            "preferred": list(preferred), "order": list(order)}
+
+
+def split_state_events(state):
+    return split_events(state["current"]) + [
+        SlotSet("budget_preferences", state["preferred"]),
+        SlotSet("budget_priority_order", state["order"]),
+        *[SlotSet(f"fixed_{key}", state["fixed"].get(key) / 100 if key in state["fixed"] else None)
+          for key in CATEGORIES],
+    ]
+
+
+def split_description(values):
+    return "\n".join(f"- {key.replace('_', ' ').capitalize()}: {euros(values[key])}" for key in CATEGORIES)
 
 
 class ActionAdjustBudget(Action):
@@ -591,73 +653,116 @@ class ActionAdjustBudget(Action):
     def run(self, dispatcher, tracker, domain):
         request = tracker.get_slot("budget_adjustment_request")
         remaining = tracker.get_slot("remaining_budget")
-
         if remaining is None or remaining <= 0:
-            dispatcher.utter_message(text="There is no money available to allocate to savings or other categories because your essential expenses use all or more than your income. You can update an income or expense.")
+            dispatcher.utter_message(text="There is no money available to allocate to savings or other categories because your essential expenses use all or more than your income. You can update your income or expense.")
             return []
-
         if not request or request == "invalid":
-            dispatcher.utter_message(
-                text="Which categories should change, and by how much?"
-            )
+            dispatcher.utter_message(text="Which categories should change, and by how much?")
             return []
 
         total = to_cents(remaining)
-        current = {
-            category: to_cents(tracker.get_slot(category) or 0)
-            for category in CATEGORIES
-        }
-
+        current = {key: to_cents(tracker.get_slot(key) or 0) for key in CATEGORIES}
         if sum(current.values()) != total:
             current = split_by_weight(total, DEFAULT_WEIGHTS)
-
-        previous_fixed = {}
-        for category in CATEGORIES:
-            amount = tracker.get_slot(f"fixed_{category}")
-            if amount is not None:
-                previous_fixed[category] = to_cents(amount)
-
+        fixed = {key: to_cents(tracker.get_slot(f"fixed_{key}")) for key in CATEGORIES
+                 if tracker.get_slot(f"fixed_{key}") is not None}
+        preferred = read_preferences(tracker, "budget_preferences")
+        order = read_preferences(tracker, "budget_priority_order")
+        before = split_state(total, current, fixed, preferred, order)
+        history = tracker.get_slot("split_history")
+        history = list(history) if isinstance(history, list) else []
+        pending = tracker.get_slot("pending_split_change")
+        if request == "undo":
+            if not history or history[-1].get("total") != total:
+                dispatcher.utter_message(text="There isn't an earlier split adjustment to undo in this draft.")
+                return [SlotSet("pending_split_change", None)]
+            previous = history.pop()
+            dispatcher.utter_message(text="Here's your previous split:\n" + split_description(previous["current"]))
+            return split_state_events(previous) + [SlotSet("split_history", history), SlotSet("pending_split_change", None),
+                                                   SlotSet("split_context_target", None)]
         preview = request == "suggest"
         if preview:
-            flexible = [
-                category for category in CATEGORIES
-                if category not in previous_fixed
-            ]
+            flexible = [key for key in CATEGORIES if key not in fixed]
             if len(flexible) < 2:
-                dispatcher.utter_message(
-                    text="To suggest a different split, I need to change one "
-                         "of the exact amounts you set. Which one can change?"
-                )
+                dispatcher.utter_message(text="To suggest a different split, I need at least two flexible categories. Which fixed amount can change?")
                 return []
-
-            category = min(flexible, key=current.get)
-            request = f"{category}=more"
-
-        try:
+            request = f"{min(flexible, key=current.get)}=more"
+        authorized_revision = None
+        if request == "accept_release":
+            # Never trust a model-generated confirmation token or a stale
+            # pending request after intervening changes.
+            eligible = pending.get("eligible", []) if isinstance(pending, dict) else []
+            if not isinstance(pending, dict) or pending.get("kind") != "release" or pending.get("before") != before or len(eligible) != 1 or eligible[0] not in fixed:
+                dispatcher.utter_message(text="That proposed change is no longer current. Please request the adjustment again.")
+                return [SlotSet("pending_split_change", None)]
+            authorized_revision = eligible[0]
+            request = authorized_revision + "=flexible|" + pending["request"]
             if not valid_adjustment_request(request):
-                raise ValueError("Please tell me which allocation you want to change.")
-            updated, fixed, preferred, order = adjust_with_preferences(
-                total, current, request, previous_fixed,
-                read_preferences(tracker, "budget_preferences"),
-                read_preferences(tracker, "budget_priority_order")
-            )
-        except ValueError as error:
+                dispatcher.utter_message(text="I couldn't apply that adjustment. Nothing has changed.")
+                return [SlotSet("pending_split_change", None)]
+        targets = request_targets(request)
+        context = targets[0] if len(targets) == 1 else None
+        try:
+            if request == "accept_pending":
+                if not isinstance(pending, dict) or pending.get("kind") != "rank" or pending.get("before") != before:
+                    dispatcher.utter_message(text="That proposed split is no longer current. Please request the adjustment again.")
+                    return [SlotSet("pending_split_change", None)]
+                after = pending["proposal"]
+                context = pending.get("target")
+            else:
+                updated, locks, preferences, ranking = adjust_with_preferences(
+                    total, current, request, fixed, preferred, order)
+                if authorized_revision is not None:
+                    # Consent to change a specific amount is not consent to
+                    # permanently remove its fixed status.
+                    locks[authorized_revision] = updated[authorized_revision]
+                after = split_state(total, updated, locks, preferences, ranking)
+        except SplitConflict as error:
+            if error.kind == "rank" and error.proposal:
+                updated, locks, preferences, ranking = error.proposal
+                if authorized_revision is not None:
+                    locks[authorized_revision] = updated[authorized_revision]
+                proposal = split_state(total, updated, locks, preferences, ranking)
+                reason = str(error) if error.whole_target else "This would conflict with your earlier priorities."
+                dispatcher.utter_message(text=reason + " Here's the proposed split:\n" + split_description(updated))
+                pending_proposal = {"kind": "rank", "before": before, "proposal": proposal,
+                                    "request": request, "target": context}
+                if error.whole_target:
+                    pending_proposal["whole_target"] = error.whole_target
+                return [SlotSet("pending_split_change", pending_proposal),
+                        SlotSet("split_context_target", context)]
+            if error.eligible:
+                # The next ask action asks exactly one question, including
+                # the eligible category or categories as appropriate.
+                return [SlotSet("pending_split_change", {"kind": "release", "before": before, "request": request,
+                                                        "eligible": error.eligible}),
+                        SlotSet("split_context_target", context)]
             dispatcher.utter_message(text=str(error))
             return []
+        except ValueError as error:
+            dispatcher.utter_message(text=str(error))
+            return [SlotSet("pending_split_change", None)] if authorized_revision is not None else []
+        if before == after:
+            dispatcher.utter_message(text="Your split and preferences are already set that way.")
+            return [SlotSet("pending_split_change", None)]
 
-        split = ", ".join(
-            f"{euros(updated[key])} for {key.replace('_', ' ')}"
-            for key in CATEGORIES
+        updated = after["current"]
+        # Show the proposed amounts, not internal preference state or a
+        # change-by-change accounting report. Warn only about an actual
+        # conflict with an earlier ranking, not a requested reprioritization.
+        deliberate_rank_change = any(part.startswith(("rank:", "rankpos:")) or
+                                     part.endswith("=lowest") or part == "reset_preferences"
+                                     for part in request.split("|")) or request == "reset_split"
+        already_explained = isinstance(pending, dict) and pending.get("kind") == "rank" and pending.get("before") == before and (
+            request == "accept_pending" or request.startswith(pending.get("request", "") + "|from:")
         )
-
-        dispatcher.utter_message(text=f"Here's {'another suggested' if preview else 'your updated'} split: {split}.")
-        return split_events(updated) + [SlotSet("budget_preferences", preferred), SlotSet("budget_priority_order", order)] + [
-            SlotSet(
-                f"fixed_{category}",
-                fixed[category] / 100 if category in fixed else None,
-            )
-            for category in CATEGORIES
-        ]
+        message = f"Here's {'another suggested' if preview else 'your updated'} split:\n{split_description(updated)}"
+        if order and not rank_satisfied(updated, order) and not deliberate_rank_change and not already_explained:
+            message += "\n\nThis conflicts with your earlier priorities."
+        dispatcher.utter_message(text=message)
+        history = (history + [before])[-10:]
+        return split_state_events(after) + [SlotSet("split_history", history), SlotSet("pending_split_change", None),
+                                            SlotSet("split_context_target", context)]
 
 
 class ActionSaveBudget(Action):
@@ -672,7 +777,7 @@ class ActionSaveBudget(Action):
                 SlotSet("budget_edit_outcome", None), SlotSet("review_phase", None),
                 SlotSet("budget_input", None), SlotSet("budget_review_reply", None),
                 SlotSet("budget_adjustment_request", None),
-                SlotSet("review_result", None), SlotSet("budget_exists", True)]
+                SlotSet("review_result", None), SlotSet("budget_exists", True), *split_context_reset()]
 
 VIEW_ALIASES = {
     "income": r"\b(?:income|salary|earnings)\b",
@@ -700,66 +805,13 @@ def mentioned_categories(text):
 
 def adjustment_like(text):
     text = normalize_review(text)
-    return bool(explicit_split_request(text) or (mentioned_categories(text) and
+    return bool(split_request(text) or (mentioned_categories(text) and
                 (re.search(r"\b(?:more|less|prioriti[sz]e|priority|lowest|highest|increase|decrease|add|change|adjust|allocate|too little|too much|rather|reduce|put|set)\b", text)
                  or re.search(r"\d", text))))
 
 
 def direct_adjustment_request(text):
-    text = normalize_review(text).rstrip("?")
-    explicit = explicit_split_request(text)
-    if explicit:
-        return explicit
-    if not text or re.search(r"\b(?:don't|do not|never)\s+(?:change|increase|add|prioriti[sz]e|reduce|set)\b", text):
-        return None
-    if re.search(r"\b(?:show|tell me|how much|what is|what are|display|view)\b", text) and not re.search(r"\b(?:prioriti[sz]e|increase|decrease|add more|change|adjust)\b", text):
-        return None
-    ranked = re.search(r"\bprioriti[sz]e\s+(" + ADJUST_CATEGORY_PATTERN + r")(.*)$", text)
-    if ranked:
-        first = ADJUST_CATEGORY[ranked.group(1)]
-        tail = ranked.group(2)
-        ordered = [first]
-        if re.search(r"\b(?:then|followed by|second)\b", tail):
-            ordered += [key for key in mentioned_categories(tail) if key != first]
-        return "rank:" + ">".join(ordered)
-    keys = mentioned_categories(text)
-    pieces = []
-    lowest = re.search(r"\b(" + ADJUST_CATEGORY_PATTERN + r")\s+(?:the\s+)?lowest\b", text)
-    if lowest:
-        low = ADJUST_CATEGORY[lowest.group(1)]
-        pieces.append(low + "=lowest")
-        # Remove lowest clause so it is not also interpreted as a request for more.
-        text = text[:lowest.start()] + text[lowest.end():]
-        keys = mentioned_categories(text)
-    if re.search(r"\b(?:more|too little|increase|add)\b", text) and not re.search(r"\b(?:less|too much|decrease|reduce)\b", text):
-        pieces = [key + "=more" for key in keys] + pieces
-    elif len(keys) == 1 and not re.search(r"\b(?:more|less|too little|too much)\b", text):
-        # Only one category and one literal replacement amount; no currency conversion.
-        if not re.search(r"\b(?:dollars?|usd|pounds?|gbp|weekly|yearly)\b|[$£]", text):
-            exact = re.fullmatch(r"(?:(?:set|change|put|allocate)\s+)?(?:" + ADJUST_CATEGORY_PATTERN + r")\s+(?:to\s+)?(?:€\s*)?([0-9]+(?:[.,][0-9]{1,2})?)(?:\s*(?:euros?|€))?", text)
-            if exact:
-                pieces.append(keys[0] + "=" + exact.group(1).replace(",", "."))
-    return "|".join(pieces) if pieces else None
-
-
-def valid_adjustment_request(raw):
-    category = r"(?:social_activities|unexpected_expenses|savings)"
-    if not isinstance(raw, str) or not raw:
-        return False
-    parts = raw.split("|")
-    if parts[0] == "release_all":
-        parts = parts[1:]
-        if not parts:
-            return True
-    ranks = [part for part in parts if part.startswith("rank:")]
-    if len(ranks) > 1:
-        return False
-    if ranks:
-        rank = ranks[0][5:].split(">")
-        if len(rank) != len(set(rank)) or any(key not in CATEGORIES for key in rank):
-            return False
-    edits = [part for part in parts if not part.startswith("rank:")]
-    return bool(parts) and all(re.fullmatch(category + r"=(?:[0-9]+(?:\.[0-9]{1,2})?|more|flexible|lowest)", part) for part in edits)
+    return split_request(text)
 
 
 def read_preferences(tracker, slot):
@@ -767,157 +819,6 @@ def read_preferences(tracker, slot):
     if not isinstance(value, list):
         return []
     return list(dict.fromkeys(x for x in value if isinstance(x, str) and x in CATEGORIES))
-
-
-def rank_satisfied(split, order):
-    if not order:
-        return True
-    pairs = list(zip(order, order[1:]))
-    pairs.extend((order[-1], category) for category in CATEGORIES if category not in order)
-    return all(split[a] > split[b] for a, b in pairs)
-
-
-def ranked_allocation(total, order, fixed, current):
-    ordered = order + sorted((key for key in CATEGORIES if key not in order), key=lambda key: -current[key])
-    weights = dict(zip(ordered, (45, 35, 20)))
-    left = total - sum(fixed.values())
-    flexible = {key: weights[key] for key in ordered if key not in fixed}
-    if left < 0 or (not flexible and left):
-        raise ValueError("Your exact amounts don't fit this budget. Which amount can change?")
-    updated = dict(fixed)
-    if flexible:
-        updated.update(split_by_weight(left, flexible))
-    if not rank_satisfied(updated, order):
-        # The weighted suggestion may violate a feasible order when an
-        # exact amount is fixed near a boundary. Try a feasible integer-cent
-        # allocation first rather than reporting a false conflict.
-        tail = [key for key in ordered if key not in order]
-        for suffix in permutations(tail):
-            full_order = list(order) + list(suffix)
-            candidate = {}
-            floor = 0
-            feasible = True
-            for key in reversed(full_order):
-                value = fixed.get(key, floor)
-                if value < floor:
-                    feasible = False
-                    break
-                candidate[key] = value
-                floor = value + 1
-            if not feasible or sum(candidate.values()) > total:
-                continue
-            extra = total - sum(candidate.values())
-            for index, key in enumerate(full_order):
-                if key in fixed:
-                    continue
-                capacity = extra if index == 0 else max(0, candidate[full_order[index - 1]] - 1 - candidate[key])
-                added = min(extra, capacity)
-                candidate[key] += added
-                extra -= added
-            if not extra and rank_satisfied(candidate, order):
-                return candidate
-        exacts = ", ".join(f"{key.replace('_', ' ')}: {euros(value)}" for key, value in fixed.items())
-        if fixed:
-            raise ValueError(f"I couldn't maintain that priority order with the current exact amounts ({exacts}). You can make one of those amounts flexible and tell me the priority order again.")
-        raise ValueError("There isn't enough money to give each category a strictly different amount in that order.")
-    return updated
-
-
-def adjust_with_preferences(total, current, request, fixed, preferred, order):
-    preferred, order, fixed = list(preferred), list(order), dict(fixed)
-    parts = request.split("|")
-    if parts[0] == "release_all":
-        fixed, preferred = {}, []
-        parts.pop(0)
-        if not parts:
-            return current.copy(), fixed, preferred, order
-    ranks = [part for part in parts if part.startswith("rank:")]
-    if ranks:
-        order = ranks[0][5:].split(">")
-        for part in parts:
-            if part == ranks[0]:
-                continue
-            key, value = part.split("=", 1)
-            if value == "flexible":
-                fixed.pop(key, None)
-                preferred = [item for item in preferred if item != key]
-            elif valid_amount(value):
-                fixed[key] = to_cents(value)
-            else:
-                raise ValueError("Please set the priority order separately from relative changes.")
-        if sum(fixed.values()) > total:
-            raise ValueError(f"You only have {euros(total)} available to divide after essential expenses.")
-
-        updated = ranked_allocation(total, order, fixed, current)
-        return updated, fixed, order.copy() if len(order) < 3 else order[:-1], order.copy()
-
-    pieces = [part.split("=", 1) for part in parts]
-    for key, value in pieces:
-        if valid_amount(value) and to_cents(value) > total:
-            raise ValueError(f"You only have {euros(total)} available after essential expenses, so {euros(to_cents(value))} for {key.replace('_', ' ')} is not possible. Choose a smaller amount or update your income or expenses.")
-    proposed_fixed = dict(fixed)
-    for key, value in pieces:
-        if valid_amount(value):
-            proposed_fixed[key] = to_cents(value)
-        elif value in {"flexible", "more"}:
-            proposed_fixed.pop(key, None)
-    if sum(proposed_fixed.values()) > total:
-        raise ValueError(f"Your exact allocations add up to {euros(sum(proposed_fixed.values()))}, but you only have {euros(total)} available. Which exact amount can change?")
-    changed = {key for key, _ in pieces}
-    low = [key for key, value in pieces if value == "lowest"]
-    if len(low) > 1:
-        raise ValueError("Please choose just one lowest-priority category.")
-    if low:
-        lowest = low[0]
-        ranked = [key for key in order + preferred if key != lowest]
-        ranked += sorted((key for key in CATEGORIES if key != lowest and key not in ranked), key=lambda key: -current[key])
-        order = list(dict.fromkeys(ranked)) + [lowest]
-        preferred = [key for key in preferred if key != lowest]
-    edits = [(key, value) for key, value in pieces if value != "lowest"]
-    if not edits:
-        return ranked_allocation(total, order, fixed, current), fixed, preferred, order
-    if len({key for key, _ in edits}) != len(edits):
-        raise ValueError("Please name each category you want to change once.")
-
-    # Soft priorities protect previous allocations, but are not recorded as exact locks.
-    temporary_fixed = dict(fixed)
-    for key in preferred:
-        if key not in changed and key not in temporary_fixed:
-            temporary_fixed[key] = current[key]
-    # An explicit release removes a priority constraint before evaluating the new split.
-    for key, value in edits:
-        if value == "flexible" and key in order:
-            order = []
-    core = "|".join(key + "=" + value for key, value in edits)
-    has_more = any(value == "more" for _, value in edits)
-    limit = max(1, total // 10)
-    while True:
-        try:
-            updated, _ = adjust_allocations(total, current, core, temporary_fixed, limit)
-            if not rank_satisfied(updated, order):
-                if has_more and limit > 1:
-                    limit = max(1, limit // 2)
-                    continue
-                raise ValueError("That change conflicts with your priority order. Which priority should I change?")
-            break
-        except ValueError as error:
-            if any(key not in fixed for key in temporary_fixed):
-                raise ValueError("I can't make that change without reducing an earlier priority. Which category would you like to reduce or make flexible?") from error
-            raise
-
-    for key, value in edits:
-        if value == "more":
-            fixed.pop(key, None)
-            if key not in preferred:
-                preferred.append(key)
-        elif value == "flexible":
-            fixed.pop(key, None)
-            preferred = [item for item in preferred if item != key]
-            if key in order:
-                order = []
-        else:
-            fixed[key] = to_cents(value)
-    return updated, fixed, preferred, order
 
 
 def direct_view_request(text):
@@ -943,6 +844,8 @@ class ActionPrepareBudgetView(Action):
 
     def run(self, dispatcher, tracker, domain):
         text = tracker.latest_message.get("text")
+        if tracker.get_slot("budget_stage") == "reviewing" and isinstance(tracker.get_slot("pending_split_change"), dict) and category_reply(text):
+            return [SlotSet("budget_review_reply", normalize_review(text)), SlotSet("budget_view_request", None), SlotSet("adjustment_redirect", True)]
         if tracker.get_slot("budget_stage") == "reviewing" and adjustment_like(text):
             return [SlotSet("budget_review_reply", direct_adjustment_request(text) or "invalid"),
                     SlotSet("budget_view_request", None), SlotSet("adjustment_redirect", True)]
@@ -987,7 +890,17 @@ class ActionPrepareBudgetEdit(Action):
     def run(self, dispatcher, tracker, domain):
         text = normalize_review(tracker.latest_message.get("text")).rstrip("?")
         stage = tracker.get_slot("budget_stage")
-        amount = standalone_amount(tracker.latest_message.get("text"))
+        user_text = tracker.latest_message.get("text")
+        if explicit_cancel(user_text):
+            if stage == "reviewing":
+                return [SlotSet("budget_review_reply", "cancel"), SlotSet("adjustment_redirect", True)]
+            if stage == "collecting":
+                return [SlotSet("budget_input", "cancel"), SlotSet("adjustment_redirect", True)]
+            dispatcher.utter_message(text="No problem. Your saved budget is unchanged." if tracker.get_slot("budget_saved") else "No problem. I've stopped that task.")
+            return [SlotSet("adjustment_redirect", True)]
+        if stage == "reviewing" and decline_save(user_text):
+            return [SlotSet("budget_review_reply", text), SlotSet("adjustment_redirect", True)]
+        amount = standalone_amount(user_text)
         if amount is not None:
             # Even if CALM incorrectly starts an edit, an isolated amount
             # has no named target of its own.
@@ -995,6 +908,12 @@ class ActionPrepareBudgetEdit(Action):
                 return [SlotSet("budget_input", amount), SlotSet("adjustment_redirect", True)]
             dispatcher.utter_message(text="Which amount would you like to change? Please include the category.")
             return [SlotSet("adjustment_redirect", True)]
+        if stage == "reviewing" and (contextual_split_reply(text) or
+                save_confirmation(tracker.latest_message.get("text")) or
+                confirmation(tracker.latest_message.get("text")) or
+                (isinstance(tracker.get_slot("pending_split_change"), dict) and
+                 (category_reply(text) or permission_reply(text) or affirmative_reply(text) or decline_pending_change(text)))):
+            return [SlotSet("budget_review_reply", text), SlotSet("adjustment_redirect", True)]
         if generic_split_edit(text):
             return prepare_split_edit(dispatcher, tracker)
         base_edit = parse_base_edit(text)

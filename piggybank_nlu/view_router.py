@@ -18,8 +18,10 @@ from piggybank_nlu.budget_rules import (
     generic_edit, explicit_base_edit, explicit_split_request,
     create_budget_request, allocation_setup_request,
     affirmative_reply, possible_confirmation_typo, bare_zero_reply, clean,
-    confirmation, generic_split_edit, negative_amount_reply, standalone_amount, parse_base_edit, zero_edit,
+    confirmation, save_confirmation, generic_split_edit, negative_amount_reply, standalone_amount, parse_base_edit, zero_edit, explicit_cancel,
 )
+
+from piggybank_nlu.split_rules import split_request, decline_save, contextual_split_reply, category_reply, permission_reply, decline_pending_change, undo_split_reply
 
 logger = logging.getLogger(__name__)
 
@@ -44,7 +46,19 @@ class ExplicitBudgetViewRouter(GraphComponent):
             amount = standalone_amount(text)
             base_edit = parse_base_edit(text)
             zero_field = zero_edit(text)
-            if amount is not None and not bare_zero_reply(text):
+            if explicit_cancel(text):
+                intent_name = "simple_budget_answer"
+                # Only the active budget collect step accepts either entity.
+                # Actions re-check the original message before restoring.
+                self.add_local_entity(message, "simple_budget_amount", "cancel")
+                self.add_local_entity(message, "simple_budget_review", "cancel")
+            elif zero_field and not explicit_base_edit(text):
+                intent_name = "simple_budget_answer"
+                # The amount handler verifies the named expense is the
+                # currently asked field (or an already-entered correction).
+                self.add_local_entity(message, "simple_budget_amount", "0")
+                self.add_local_entity(message, "simple_budget_review", clean(text))
+            elif amount is not None and not bare_zero_reply(text):
                 intent_name = "simple_budget_answer"
                 # Remove the raw regex extraction so only the canonical value
                 # can fill the active amount slot.
@@ -52,7 +66,15 @@ class ExplicitBudgetViewRouter(GraphComponent):
                                          if e.get("entity") != "simple_budget_amount"], add_to_output=True)
                 entity = "negative_budget_amount" if amount == "negative" else "canonical_budget_amount"
                 self.add_local_entity(message, entity, amount)
-            elif affirmative_reply(text) or possible_confirmation_typo(text) or confirmation(text):
+            elif undo_split_reply(text):
+                intent_name = "simple_budget_answer"
+                # Undo is a reply to the active review, not a new edit flow.
+                # The review action verifies the original words and history.
+                self.add_local_entity(message, "simple_budget_review", "undo")
+            elif decline_save(text) or decline_pending_change(text) or contextual_split_reply(text) or permission_reply(text):
+                intent_name = "simple_budget_answer"
+                self.add_local_entity(message, "simple_budget_review", clean(text))
+            elif affirmative_reply(text) or possible_confirmation_typo(text) or confirmation(text) or save_confirmation(text):
                 intent_name = "simple_budget_answer"
                 # Preserve the ORIGINAL normalized reply, not "yes": the
                 # action must distinguish a clear affirmation from a typo.
@@ -71,7 +93,7 @@ class ExplicitBudgetViewRouter(GraphComponent):
             elif generic_split_edit(text):
                 intent_name = "request_budget_edit"
                 self.add_local_entity(message, "budget_split_choice", "split")
-            elif generic_edit(text) or explicit_base_edit(text) or explicit_split_request(text) or allocation_setup_request(text):
+            elif generic_edit(text) or explicit_base_edit(text) or split_request(text) or allocation_setup_request(text):
                 intent_name = "request_budget_edit"
                 # These entities only map inside the edit flow. Never place
                 # a named correction into the currently collected expense.
@@ -82,6 +104,9 @@ class ExplicitBudgetViewRouter(GraphComponent):
                         self.add_local_entity(message, "explicit_edit_amount", "negative" if value.startswith("-") else value)
             elif is_explicit_budget_lookup(text):
                 intent_name = "request_budget_view"
+            elif category_reply(text):
+                self.add_local_entity(message, "simple_budget_review", clean(text))
+                continue
             else:
                 continue
             # 1.0 indicates a deterministic rule match, not a statistical

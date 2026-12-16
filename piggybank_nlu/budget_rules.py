@@ -75,18 +75,63 @@ def standalone_amount(text):
     return match["amount"].replace(",", ".")
 
 
-def confirmation(text):
-    """Recognize complete positive sentences, not qualified or negative ones."""
+# Compose acknowledgments, positive assessments, and explicit keep/save
+# commands instead of enumerating each complete sentence.
+_REVIEW_ACK = r"(?:yes|yeah|yep|yup|yea|sure(?: thing)?|ok(?:ay)?|of course|absolutely|definitely|great|perfect)"
+_REVIEW_POLITE = r"(?:please|thanks|thank you)"
+# The subject, positive assessment and object vary independently. Only
+# complete, unqualified assessments or explicit keep/save requests match.
+_REVIEW_OBJECT = (
+    r"(?:it|that|this|(?:this|that|my|the|our) (?:current |proposed |monthly )?"
+    r"(?:budget|plan|split)|(?:these|those|the|current|proposed) amounts)"
+)
+_REVIEW_EVALUATION = (
+    r"(?:(?:it |that |this |everything )?looks? (?:good|fine|right|ok(?:ay)?|perfect)(?: to me)?"
+    r"|(?:that'?s|it'?s|this is|everything is) (?:good|fine|right|perfect|ok(?:ay)?)"
+    r"|(?:(?:that|this|it) )?(?:sounds?|seems?) (?:good|fine|right|perfect|ok(?:ay)?)(?: to me)?"
+    r"|all good|(?:i am|i'm|im) (?:happy|satisfied|comfortable|content|fine) with " + _REVIEW_OBJECT +
+    r"|works for me|(?:that|this|it) works(?: for me)?"
+    r"|(?:these|those|the) amounts work for me"
+    r"|(?:that'?s|it'?s|this is) (?:exactly |just )?what i (?:wanted|want|was looking for))"
+)
+_REVIEW_KEEP_SAVE = (
+    r"(?:(?:let'?s|(?:i )?(?:want|would like) to|you can|go ahead and|i said|please) )*"
+    r"(?:keep|save)(?: (?:it|this|that|(?:my|the|this|that|our) (?:current |monthly )?(?:budget|split|plan)))?"
+    r"(?: (?:as (?:it is|is)|like (?:this|that)|the way it is|for now))?"
+)
+
+def _review_clause(text):
+    """Remove only surrounding politeness and affirmative discourse markers."""
+    text = clean(text)
+    text = re.sub(r"(?:[,; ]+" + _REVIEW_POLITE + r")+$", "", text)
+    text = re.sub(r"^(?:" + _REVIEW_ACK + r"[,; ]+|" + _REVIEW_POLITE + r"[,; ]+)+", "", text)
+    return text
+
+
+def save_confirmation(text):
+    """An explicit command to keep/save; not permission to apply a proposal."""
     if str(text or "").strip().endswith("?"):
         return False
-    text = clean(text)
-    text = re.sub(r"^(?:(?:yes|yeah|yep|yup|sure|ok(?:ay)?|thanks|thank you|great)[, ]+)+", "", text)
+    clause = _review_clause(text)
+    # A positive assessment may precede the explicit command.
     return bool(re.fullmatch(
-        r"(?:(?:it |that |this |everything )?looks? (?:good|fine|right|ok(?:ay)?|perfect)(?: to me)?"
-        r"|(?:that'?s|it'?s|this is|everything is) (?:good|fine|right|perfect|ok(?:ay)?)"
-        r"|(?:(?:that|this|it) )?(?:sounds?|seems?) (?:good|fine|right|perfect|ok(?:ay)?)"
-        r"|all good|(?:i am|i'm|im) (?:happy|satisfied|fine) with (?:it|that|this(?: budget)?|the budget)"
-        r"|works for me|that works(?: for me)?)", text))
+        r"(?:" + _REVIEW_EVALUATION + r"[,; ]+(?:and )?)?" + _REVIEW_KEEP_SAVE,
+        clause,
+    ))
+
+
+def confirmation(text):
+    """Recognize unqualified affirmative replies, not mixed or negative ones."""
+    if str(text or "").strip().endswith("?"):
+        return False
+    normalized = clean(text)
+    # A pure acknowledgment can carry politeness or an instruction to proceed.
+    acknowledgment = re.fullmatch(
+        r"(?:" + _REVIEW_ACK + r"(?:[,; ]+" + _REVIEW_ACK + r")*(?:[,; ]+(?:go ahead|go for it))?|go ahead|go for it)"
+        r"(?:[,; ]+" + _REVIEW_POLITE + r")*",
+        normalized,
+    )
+    return bool(acknowledgment or re.fullmatch(_REVIEW_EVALUATION, _review_clause(text)))
 
 
 def negative_amount_reply(text):
@@ -140,31 +185,94 @@ def parse_base_edit(text):
 def generic_split_edit(text):
     return bool(re.fullmatch(
         r"(?:(?:can|could|may) i |(?:can|could|would) you |i (?:want|would like) to |please )?"
-        r"(?:change|edit|update|modify|adjust|revise) (?:my |the )?(?:monthly )?(?:budget )?(?:split|allocations?|savings split)(?: please)?",
+        r"(?:change|edit|update|modify|adjust|revise) (?:my |the )?(?:monthly )?(?:budget )?(?:split|allocations?|savings split)(?:[, ]+(?:please|actually|now))?",
         clean(text)))
+
+
+# Accept exactly one accidentally duplicated character in a known expense
+# name, only inside the existing complete zero-payment statement grammar.
+# Never apply fuzzy matching to unrelated words, amounts or intent labels.
+_ZERO_EXPENSE_SPELLINGS = {
+    spelling: field
+    for field in ("rent", "insurance", "groceries")
+    for spelling in (field, *(field[:i] + field[i] + field[i:] for i in range(len(field))))
+}
+_ZERO_EXPENSE_PATTERN = (
+    r"(?:my (?:own )?|the )?(?:monthly )?("
+    + "|".join(map(re.escape, _ZERO_EXPENSE_SPELLINGS)) + ")"
+)
 
 
 def zero_edit(text):
     """Recognize explicit zero-expense corrections, not bare zero answers."""
+    is_question = str(text or "").strip().endswith("?")
     text = clean(text)
     if re.search(r"\d|\b(?:if|maybe|sometimes|yet|used to|but|however|unless|except)\b", text):
         return None
     # Polite hesitation and a third-party explanation do not change who pays.
     text = re.sub(r"^(?:wait[, ]+|oh[, ]+|well[, ]+)+", "", text)
-    match = re.fullmatch(r"(?:actually[, ]+)?(?:my (?:parents?|family|mother|father|partner|employer|company|work|school)|someone else|they) (?:covers?|pays? for|pays?) (?:my )?(rent|insurance|groceries)[, ]+so i (?:don'?t|do not) pay(?: anything| anything for it| for it)?", text)
-    if match:
-        return match.group(1)
+    # Covering a named expense can be expressed in either active or
+    # passive voice. Match complete coverage, not partial reimbursement.
+    person = (
+        r"(?:my (?:parents?|family|mother|father|partner|employer|company|work|school)"
+        r"|someone else|they)"
+    )
+    expense = _ZERO_EXPENSE_PATTERN
+    full_cover = r"(?:(?:already|fully|entirely|completely) )*"
+    no_personal_payment = (
+        r"(?:[, ]+so (?:nothing|zero|i pay nothing|i (?:don'?t|do not) "
+        r"(?:personally )?pay(?: anything| anything for it| for it)?))?"
+    )
+    if not is_question:
+        for pattern in (
+            r"(?:actually[, ]+)?" + person + " " + full_cover
+            + r"(?:covers?|pays? for|pays?) (?:all of )?" + expense,
+            r"(?:actually[, ]+)?" + expense + r" (?:is|gets) " + full_cover
+            + r"(?:covered|paid(?: for)?) by " + person,
+        ):
+            match = re.fullmatch(pattern + no_personal_payment, text)
+            if match:
+                return _ZERO_EXPENSE_SPELLINGS[match.group(1)]
     main, separator, reason = re.split(r"\b(because|since)\b", text, maxsplit=1) if re.search(r"\b(?:because|since)\b", text) else (text, "", "")
     if separator and re.fullmatch(
         r"(?:my (?:parents?|family|mother|father|partner|employer|company|work|school)|someone else|they)(?: already)? (?:covers?|pays? for|pays?) (?:it|that|my (?:rent|insurance|groceries))",
         reason.strip(),
     ):
         text = main.rstrip(" ,")
-    match = re.fullmatch(r"(?:actually[, ]+)?i (?:actually )?(?:don'?t|do not) (?:actually )?pay(?: anything)?(?: for)? (?:my )?(rent|insurance|groceries)(?:[, ]+actually)?(?:[, ]+(?:can|could) you (?:change|update|correct) it)?", text)
-    if match:
-        return match.group(1)
-    match = re.fullmatch(r"(?:please )?(?:update|change|correct|set) (?:my )?(rent|insurance|groceries) (?:because|since) i (?:don'?t|do not) pay(?: anything)?(?: for it)?", text)
-    return match.group(1) if match else None
+    if not is_question or re.search(
+        r"[, ]+(?:can|could) you (?:change|update|correct) it$",
+        text
+    ):
+        match = re.fullmatch(
+            r"(?:actually[, ]+)?i (?:(?:actually|personally) )*"
+            r"(?:(?:don'?t|do not) (?:(?:actually|personally) )*(?:have to )?pay(?: anything)?"
+            r"|pay nothing|pay no money)(?: for| towards?| on)? " + expense
+            + r"(?:[, ]+actually)?(?:[, ]+(?:can|could) you (?:change|update|correct) it)?",
+            text,
+        )
+        if match:
+            return _ZERO_EXPENSE_SPELLINGS[match.group(1)]
+    match = re.fullmatch(
+        r"(?:please )?(?:update|change|correct|set) " + expense
+        + r" (?:because|since) i (?:don'?t|do not) pay(?: anything)?(?: for it)?",
+        text,
+    )
+    return _ZERO_EXPENSE_SPELLINGS[match.group(1)] if match else None
+
+
+def explicit_cancel(text):
+    """Recognize a complete cancellation instruction, never a guess or typo."""
+    if str(text or "").strip().endswith("?"):
+        return False
+    return bool(re.fullmatch(
+        r"(?:(?:actually|wait|well|oh|please)[, ]+|(?:i (?:want|would like) to|let'?s) )*"
+        r"(?:never ?mind|forget it|stop|cancel|cancel (?:the |my |this |the current |these |all )?"
+        r"(?:budget(?: draft)?|draft(?: budget)?|changes?|edits?)"
+        r"|discard (?:the |my |this |these |all )?(?:budget(?: draft)?|draft(?: budget)?|changes?|edits?)"
+        r"|forget (?:this|the|my) (?:budget|draft)|stop creating (?:this|the|my) budget)"
+        r"(?:[, ]+please)?",
+        clean(text),
+    ))
 
 
 def create_budget_request(text):
